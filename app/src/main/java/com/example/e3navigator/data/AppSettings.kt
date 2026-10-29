@@ -56,6 +56,19 @@ class AppSettings(context: Context) {
         get() = prefs.getBoolean("dimWhileNavigating", true)
         set(v) = prefs.edit().putBoolean("dimWhileNavigating", v).apply()
 
+    /** Measure distance with ARCore camera tracking when the phone supports it (step counting as fallback). */
+    var useArCore: Boolean
+        get() = prefs.getBoolean("useArCore", true)
+        set(v) = prefs.edit().putBoolean("useArCore", v).apply()
+
+    /** Per-sign size calibration (normalised sign text -> calib), e.g. for the EXIT sign at the corridor end. */
+    var signSizeCalib: Map<String, Double>
+        get() = try {
+            val o = org.json.JSONObject(prefs.getString("signSizeCalib", "{}") ?: "{}")
+            o.keys().asSequence().associateWith { o.getDouble(it) }
+        } catch (e: Exception) { emptyMap() }
+        set(v) = prefs.edit().putString("signSizeCalib", org.json.JSONObject(v as Map<*, *>).toString()).apply()
+
     var speechRate: Float
         get() = prefs.getFloat("speechRate", 1.0f)
         set(v) = prefs.edit().putFloat("speechRate", v).apply()
@@ -66,5 +79,6 @@ class AppSettings(context: Context) {
         plateSizeCalib = plateSizeCalib,
         maxSigmaM = maxSigmaM,
         driftFraction = driftFraction,
+        signSizeCalib = signSizeCalib,
     )
 }

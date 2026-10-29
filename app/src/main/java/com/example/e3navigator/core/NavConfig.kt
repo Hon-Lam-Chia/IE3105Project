@@ -25,6 +25,13 @@ data class NavConfig(
      * Calibrate in survey mode by reading a plate from a measured distance. 0 = disabled.
      */
     val plateSizeCalib: Double = 0.0,
+    /**
+     * Per-sign size calibration for landmarks with rangeFromSize (key: normalised sign text, e.g.
+     * "EXIT"): distance = value / (text height / image height). Set in the testing tools.
+     */
+    val signSizeCalib: Map<String, Double> = emptyMap(),
+    /** Longest distance trusted from a sign-size estimate. */
+    val maxSignRangeM: Double = 15.0,
     val minSightingDistanceM: Double = 0.5,
     val maxSightingDistanceM: Double = 6.0,
     /** A landmark is confirmed after this many OCR hits ... */
@@ -63,6 +70,22 @@ data class NavConfig(
     val preciseCueMaxSigmaM: Double = 2.0,
     /** "Keep going straight, about N metres to …" every this many metres on long stretches. */
     val progressIntervalM: Double = 15.0,
+    /** At a dead-end wall, repeat "turn left" every N steps of shuffling. */
+    val wallReminderSteps: Int = 4,
+    /** Uncertainty growth per metre when distance comes from ARCore camera tracking (steps use [driftFraction]). */
+    val arDriftFraction: Double = 0.03,
+    // ---- Arrival at a door whose sign must be read ----
+    /** Standing still this long at the door without the sign being read triggers the next prompt. */
+    val signWaitMs: Long = 5000,
+    /** "Take one small step forward, then face the door again" this many times before offering a manual confirm. */
+    val signRetries: Int = 2,
+    /** After the plate just before the destination is read, allow this much extra walking before "you may have passed it". */
+    val beforePlateAllowanceM: Double = 6.0,
+    /** When a plate after the destination is read, he is assumed at least this far past it. */
+    val pastPlateOffsetM: Double = 2.0,
+    /** Uncertainty after relocalising from room-number order (rough: the door spacing is not surveyed). */
+    val orderFixSigmaM: Double = 2.5,
+
     /** While localisation is lost, repeat the warning every N steps. */
     val lostReminderSteps: Int = 8,
 )

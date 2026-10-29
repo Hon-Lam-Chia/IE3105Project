@@ -80,6 +80,8 @@ The **hw/accel side-by-side counts** are deliberate: the app logs both on every 
 
 By default the app assumes a plate is read from 2.5 m away (`Assumed sighting distance`). For better arrival accuracy: stand exactly 2.0 m from a route plate, point the camera at it until `Plate … h=` appears in the debug panel, then tap **Calibrate plate**. The app then estimates distance from the text's size in the image.
 
+**EXIT sign at the end of S2 (recommended).** Stand on the corridor centre line exactly 6.0 m from the end doors, phone in its normal wearing position, enter 6.0 as the plate distance, wait until the debug panel shows `Plate EXIT h=…`, then tap **Calibrate plate**. Because the EXIT landmark has `"rangeFromSize": true`, this sets the EXIT sign's own calibration (it does not change the door-plate setting). Check it: walk towards the doors and listen for "End of the corridor in about N metres".
+
 ---
 
 ## 6. Using it (sighted tester first)
@@ -132,8 +134,9 @@ core/            pure Kotlin, no Android code, unit-tested
   StepDetector.kt      accelerometer peak detector (alternative to Android's)
   TurnDetector.kt      sustained heading change → turn event; ignores brief dodges
   LandmarkMatcher.kt   OCR text → landmark (O/D/0, I/1, S/5, G/6, T/7 … confusions handled; never fuzzy-matches E3-06-02 to E3-06-03)
+  Odometry.kt          ARCore poses → forward progress along the corridor; decides when to trust it
   NavigationEngine.kt  position estimate + state machine + fail-safe
-sensing/         Android sensors (F2): step detectors, game rotation vector heading, CameraX + ML Kit OCR
+sensing/         Android sensors (F2): step detectors, game rotation vector heading, CameraX + ML Kit OCR, ARCore tracking (ArTracker.kt)
 feedback/        TextToSpeech + vibration (F7)
 data/            route JSON loader, settings, CSV logger, raw sensor diagnostic logger
 MainActivity.kt  wiring + debug/testing UI
@@ -144,6 +147,27 @@ MainActivity.kt  wiring + debug/testing UI
 - confirmed plate: 1-D Kalman update with σ_plate = 1.0 m. If the plate disagrees wildly with the step estimate, the camera wins.
 - confirmed junction turn: σ is reset to ≤ 1.0 m (the junction itself is a position fix)
 - `σ > 3.0 m` → **LOST**: directions stop, "Location uncertain, please stop", reminder every 8 steps, resume when a plate is confirmed
+
+**Distance from the camera (ARCore), steps as fallback.** On phones with Google Play Services for AR (the Galaxy A55 has it), ARCore tracks the phone's movement from camera features plus the motion sensors (visual-inertial odometry). It is not fooled by short steps, shuffling in a crowd or a bouncing lanyard the way step counting is.
+- It measures **forward progress along the current corridor**, not the camera's whole path: progress is the camera's position projected onto the corridor direction (from the segment's start to the farthest point reached). Lanyard swing, zig-zagging round people and stepping into a door recess add almost nothing; walking back gives negative progress. Reported in 0.5 m steps (jitter never adds up); height is ignored; a jump of more than 2 m between frames (ARCore re-localising) is removed. See `core/Odometry.kt` and its tests.
+- While ARCore is tracking, step lengths are ignored and σ grows at 3 % of distance (`arDriftFraction`) instead of 10 %, so the precise "In about 2 metres" cues last much longer between plates.
+- When ARCore loses tracking (camera blocked by people, blank wall, too dark, phone flipped) or sends nothing for 0.5 s, step counting takes over. The part-metre walked just before the loss is reported first (so dropouts lose nothing), and when tracking returns the gap is not counted again. Logged as `odometry_source` events.
+- ARCore owns the camera in this mode and hands the same frames to the sign reader, so the small camera preview is black. Untick **Use ARCore camera tracking** in Settings to go back to CameraX + steps (e.g. to compare the two).
+- The 3 % figure is a placeholder: measure it with the ARCore on/off walks in §8.
+
+**Arriving at E3-06-02 (doors whose sign must be read).** The phone faces forward, so a door plate is only readable when he turns to face the door. Arrival is declared when the E3-06-02 plate is read (or, rarely, when the position is known to ±1 m):
+1. At the estimated spot: "E3-06-02 should be here on your left. Stop and turn left to face the door so I can read the sign."
+2. Standing 5 s without the sign being read: "I can't read the sign yet. Take one small step forward, then face the door again." (twice; any movement restarts the 5 s).
+3. Then: "I can't confirm E3-06-02 from the sign. Use your cane to find the door. If it is the right door, press volume up to confirm." A tap of volume up (or the headset/shutter button) confirms.
+4. **Room numbers in order** (rooms E3-06-01 … 07 from Cheers to the far end; `beforeTargetPlates` / `pastTargetPlates` in the route file). Reading another room's plate never moves the position; it tells which side of E3-06-02 he is on:
+   - a plate **before** it (01 on the way out; 07 … 03 on the way back): "That is E3-06-01. E3-06-02 is the next door ahead. Keep walking slowly." The "you may have walked past" alarm is held off for 6 m more, and he is prompted to face the door again 1.5 m on.
+   - a plate **after** it (03+ on the way out; 01 on the way back): "That is E3-06-03. You have passed E3-06-02. Turn around; it is the next door behind you." Steps then count backwards (ARCore measures the direction itself), and the door is announced on the other side ("on your right").
+   - this also recovers from LOST if he turns to a door after "You may have walked past E3-06-02".
+5. The log's `arrived` row says how: `source=sign|distance|manual|distance_no_sign`, `wait_ms` (time from the first prompt), `retries`, `backtracked`.
+
+**End of the corridor (EXIT sign).** The hanging EXIT sign above the end doors faces him, so it is read while walking straight. Without calibration it is assumed read from 4 m. Calibrate it (§5) and the distance comes from the text size, up to 15 m: "End of the corridor in about 9 metres."
+
+**End of the corridor.** Segments marked `"endsAtWall": true` (S2, which ends at the wall before the toilet corridor) cannot be "overshot": position is held at the end, and every 4 steps the user hears "You are at the end of the corridor. Turn left."
 
 **Confidence levels** (report §7, safe localisation failure). Logged as `confidence` events on every change, and shown in the debug panel:
 
@@ -166,6 +190,15 @@ All of these numbers are in `NavConfig.kt`; the most important are also editable
 ---
 
 ## 8. Validation tests for Section 5 / §9.2 (use the CSV logs)
+
+**What the `odo` row is for.** Once a second while navigating, the log gets one `odo` row with, side by side: `src` (which distance is in use), `ar_tracking` and `ar_reason`, `ar_progress_total` (camera, forward progress), `ar_path_total` (camera, old whole-path method), `ar_flushed`, `ar_losses`, `ar_jumps`, `step_distance` and `steps` (step counting, always computed even when ignored), `steps_ignored`, OCR counts for that second (`ocr_frames`, `ocr_text`, `ocr_landmark`, `ocr_plate`, `ocr_ms`), `top_bright_max`, camera `pitch` (+ = up) and `swing` (°/s). Each OCR frame also gets an `ocr_frame` row, and every new piece of text read gets an `ocr` row (all text, not only room numbers). Use **Survey mark** at each tape-measured point for ground truth.
+
+**Discovery walk (do this first, ARCore on, phone on the lanyard).** Walk the whole route once at normal pace without turning to doors. Afterwards, from the CSV:
+- `ocr` rows: which texts were read while walking straight, and at what `pos_m`. Any text read on 2+ walks at the same place is a candidate landmark.
+- `ocr_frame` rows: plot `top_bright` against time on S2. Regular peaks (one per ceiling light panel) mean ceiling-light counting is feasible; a flat line with `pitch` below about −10° means the camera never sees the ceiling on the lanyard.
+- `odo` rows: how often `ar_tracking` is false and why (`ar_reason`), and how `swing` relates to it.
+
+**ARCore vs steps.** Walk the tape-measured S2 corridor 3 times with ARCore on and 3 times with it off (Settings checkbox). For each, note the true distance and the app's `pos_m` at the end. Compare the error per metre: that is the real `arDriftFraction` and `driftFraction`. Repeat once at a busy time to see how often `odometry_source` falls back to steps.
 
 Every action is logged to `Android/data/com.example.e3navigator/files/logs/*.csv`. New file per navigation run; use **Share log** to export. Columns: `wall_time, elapsed_ms, event, state, segment, pos_m, sigma_m, steps, heading_deg, detail`.
 

@@ -34,6 +34,13 @@ data class Landmark(
      * is read while standing beside it, so 0.
      */
     val sightingDistanceM: Double? = null,
+    /**
+     * Estimate the distance to this sign from how tall its text looks in the image, using the
+     * per-sign calibration in [NavConfig.signSizeCalib] (set in the app's testing tools). Only for
+     * signs that face down the corridor (e.g. a hanging EXIT sign); never for side door plates,
+     * where the measured distance is sideways, not along the route.
+     */
+    val rangeFromSize: Boolean = false,
 )
 
 data class Segment(
@@ -55,6 +62,22 @@ data class Segment(
      * Use for long straight corridors with no decision points and no readable signs.
      */
     val maxSigmaM: Double? = null,
+    /**
+     * The segment ends at a wall (a dead end where he must turn). He cannot walk past it, so the
+     * position is held at the end and there is no "you passed the turn" alarm.
+     */
+    val endsAtWall: Boolean = false,
+    /**
+     * Room plates passed BEFORE reaching this segment's destination, in the order they are passed
+     * (the last one is the door just before the destination). Reading one means "not there yet".
+     * Used for order only: they never move the position estimate, so their positions are not needed.
+     */
+    val beforeTargetPlates: List<String> = emptyList(),
+    /**
+     * Room plates AFTER the destination, in the order they would be passed (the first one is the
+     * door just after it). Reading one means "you have passed it: turn around".
+     */
+    val pastTargetPlates: List<String> = emptyList(),
     val landmarks: List<Landmark> = emptyList(),
 ) {
     val hasArrivalLandmark: Boolean get() = landmarks.any { it.confirmsArrival }

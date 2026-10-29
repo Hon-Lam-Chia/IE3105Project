@@ -28,7 +28,12 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import android.opengl.GLSurfaceView
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import com.example.e3navigator.core.ArOdometryFusion
 import com.example.e3navigator.core.GuidanceBuilder
+import com.example.e3navigator.core.Landmark
 import com.example.e3navigator.core.LandmarkMatcher
 import com.example.e3navigator.core.NavOutput
 import com.example.e3navigator.core.NavState
@@ -45,6 +50,8 @@ import com.example.e3navigator.data.SensorDiagnosticLogger
 import java.io.File
 import com.example.e3navigator.feedback.Haptics
 import com.example.e3navigator.feedback.Speaker
+import com.example.e3navigator.sensing.ArTracker
+import com.example.e3navigator.sensing.FrameStats
 import com.example.e3navigator.sensing.MotionSensors
 import com.example.e3navigator.sensing.StepSource
 import com.example.e3navigator.sensing.TextScanner
@@ -59,7 +66,7 @@ import kotlin.math.ceil
  * Wires the Android sensors, camera, speech and logging to the pure-Kotlin NavigationEngine.
  * All engine calls happen on the main thread.
  */
-class MainActivity : AppCompatActivity(), MotionSensors.Listener {
+class MainActivity : AppCompatActivity(), MotionSensors.Listener, ArTracker.Listener {
 
     private lateinit var settings: AppSettings
     private lateinit var logger: NavLogger
@@ -70,6 +77,33 @@ class MainActivity : AppCompatActivity(), MotionSensors.Listener {
     private lateinit var diagButton: Button
     private var diagReport = ""
     private var scanner: TextScanner? = null
+
+    // ARCore camera tracking (distance). Step counting takes over whenever it is not healthy.
+    private var arTracker: ArTracker? = null
+    private var arView: GLSurfaceView? = null
+    private val arFusion = ArOdometryFusion()
+    /** True while ARCore (not CameraX) owns the camera. */
+    private var arMode = false
+    private var arHealthy = false
+    private var arDistanceM = 0.0
+    private var arStatus = "off"
+    private var arFailure: String? = null
+    private var stepsIgnoredForAr = 0
+    private var lastArEpoch = -1
+
+    // Per-second counters for the "odo" experiment row (reset every second)
+    private var secOcrFrames = 0
+    private var secOcrTextFrames = 0
+    private var secOcrLandmarkFrames = 0
+    private var secOcrPlateFrames = 0
+    private var secOcrMs = 0L
+    private var secTopBrightMax = 0.0
+    private val secondTicker = object : Runnable {
+        override fun run() {
+            onSecondTick()
+            handler.postDelayed(this, 1000)
+        }
+    }
     private var engine: NavigationEngine? = null
     private var route: Route? = null
     private val turnDetector = TurnDetector()
@@ -96,6 +130,7 @@ class MainActivity : AppCompatActivity(), MotionSensors.Listener {
     private lateinit var hardwareStepCheck: CheckBox
     private lateinit var adaptiveStepCheck: CheckBox
     private lateinit var dimCheck: CheckBox
+    private lateinit var arCheck: CheckBox
     private lateinit var stepModel: StepLengthModel
     private var counterDistanceM = 0.0
     private var lastStepLengthM = 0.0
@@ -128,6 +163,7 @@ class MainActivity : AppCompatActivity(), MotionSensors.Listener {
     private var lastLoggedOcr = ""
     private var lastMatchText = ""
     private var lastMatchHeight = 0.0
+    private var lastMatchLandmark: Landmark? = null
     private var lastUiUpdate = 0L
 
     private val permissionLauncher =
@@ -172,18 +208,23 @@ class MainActivity : AppCompatActivity(), MotionSensors.Listener {
 
         askPermissions()
         setupMediaSession()
+        handler.postDelayed(secondTicker, 1000)
         speaker.speak(WELCOME)
         updateUi(force = true)
     }
 
     override fun onResume() {
         super.onResume()
-        if (hasPermission(Manifest.permission.CAMERA)) sensors.start()
+        if (hasPermission(Manifest.permission.CAMERA)) {
+            sensors.start()
+            if (scanner != null) startVision()
+        }
     }
 
     override fun onPause() {
         super.onPause()
         sensors.stop()
+        arTracker?.pause()
         if (diagnostics.running) {
             diagnostics.stop()
             diagButton.text = "Sensor diagnostic"
@@ -196,6 +237,7 @@ class MainActivity : AppCompatActivity(), MotionSensors.Listener {
         super.onDestroy()
         mediaSession?.release()
         handler.removeCallbacksAndMessages(null)
+        arTracker?.close()
         scanner?.shutdown()
         speaker.shutdown()
         logger.close()
@@ -221,8 +263,9 @@ class MainActivity : AppCompatActivity(), MotionSensors.Listener {
                 scanner = TextScanner(this, findViewById<PreviewView>(R.id.previewView), ::onText) { msg ->
                     logger.log("camera_error", engine?.snapshot(), heading, msg)
                     statusText.text = msg
-                }.also { it.start() }
+                }
             }
+            startVision()
             sensors.stop()
             sensors.start()
         } else {
@@ -231,6 +274,142 @@ class MainActivity : AppCompatActivity(), MotionSensors.Listener {
         }
         updateUi(force = true)
     }
+
+    // ------------------------------------------------------------------ camera: ARCore or CameraX
+
+    /**
+     * Start the camera in the right mode. ARCore mode: ARCore owns the camera, measures distance and
+     * feeds images to the sign reader. Otherwise (setting off, phone unsupported, ARCore failed):
+     * CameraX + OCR, and distance from step counting.
+     */
+    private fun startVision() {
+        val sc = scanner ?: return
+        if (settings.useArCore && ArTracker.isSupported(this)) {
+            val tracker = arTracker ?: createArTracker()
+            if (tracker.running || tracker.resume()) {
+                if (!arMode) {
+                    sc.stopCamera()
+                    findViewById<View>(R.id.previewView).visibility = View.INVISIBLE
+                    arMode = true
+                    logger.log("vision_mode", engine?.snapshot(), heading, "arcore")
+                }
+                return
+            }
+        } else if (settings.useArCore) {
+            arStatus = "not supported on this phone"
+        }
+        // Fallback
+        if (arMode || arTracker?.running == true) arTracker?.pause()
+        arMode = false
+        arHealthy = false
+        findViewById<View>(R.id.previewView).visibility = View.VISIBLE
+        sc.start()
+        logger.log("vision_mode", engine?.snapshot(), heading, "camerax status=$arStatus")
+    }
+
+    private fun createArTracker(): ArTracker {
+        val gl = GLSurfaceView(this)
+        findViewById<FrameLayout>(R.id.cameraCard).addView(
+            gl, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        )
+        arView = gl
+        return ArTracker(this, gl, this).also { arTracker = it }
+    }
+
+    /** Called when the ARCore setting is changed in the testing tools. */
+    private fun applyVisionSetting() {
+        if (!settings.useArCore && arTracker != null) {
+            arTracker?.pause()
+            arMode = false
+            arHealthy = false
+            arStatus = "off"
+        }
+        startVision()
+    }
+
+    // ARCore callbacks arrive on the GL thread: hop to the main thread for the engine.
+    override fun onArPose(timeMs: Long, x: Double, z: Double, tracking: Boolean, failure: String?) {
+        handler.post { handleArPose(timeMs, x, z, tracking, failure) }
+    }
+
+    override fun onArImage(image: android.media.Image, rotationDegrees: Int): Boolean =
+        scanner?.recogniseExternal(image, rotationDegrees) ?: false
+
+    override fun onArStatus(message: String) {
+        handler.post {
+            if (message == arStatus) return@post // frame errors can repeat every frame
+            arStatus = message
+            logger.log("arcore_status", engine?.snapshot(), heading, message)
+            if (arMode && message.startsWith("ARCore unavailable")) {
+                // Fall back to CameraX + step counting for this session.
+                arMode = false
+                startVisionFallbackOnly()
+            }
+        }
+    }
+
+    private fun startVisionFallbackOnly() {
+        arTracker?.pause()
+        arMode = false
+        arHealthy = false
+        findViewById<View>(R.id.previewView).visibility = View.VISIBLE
+        scanner?.start()
+        logger.log("vision_mode", engine?.snapshot(), heading, "camerax (ARCore failed)")
+    }
+
+    private fun handleArPose(timeMs: Long, x: Double, z: Double, tracking: Boolean, failure: String?) {
+        if (!arMode) return
+        // Each new route segment is a new straight corridor: measure progress along it from here.
+        val epoch = engine?.segmentEpoch ?: -1
+        if (epoch != lastArEpoch) {
+            lastArEpoch = epoch
+            arFusion.resetOrigin()
+        }
+        val d = arFusion.onPose(timeMs, x, z, tracking)
+        val healthy = arFusion.isHealthy(timeMs)
+        arFailure = failure
+        if (healthy != arHealthy) {
+            arHealthy = healthy
+            logger.log("odometry_source", engine?.snapshot(), heading,
+                if (healthy) "arcore" else "steps reason=${failure ?: "stale"}")
+        }
+        if (d != 0.0) {
+            arDistanceM += d
+            // Signed: negative when walking back (e.g. after "you have passed it, turn around").
+            engine?.onDisplacement(timeMs, d, settings.toConfig().arDriftFraction)
+            logger.log("ar_move", engine?.snapshot(), heading, "d=${fmt(d, 3)} total=${fmt(arDistanceM, 2)} seg_progress=${fmt(arFusion.segmentProgressM, 2)}")
+            updateUi()
+        }
+    }
+
+    /**
+     * Once a second: engine timers (waiting at a door for the sign) and one "odo" row in the log
+     * comparing camera distance, step distance, tracking state and OCR rates (for the experiments).
+     */
+    private fun onSecondTick() {
+        val now = SystemClock.elapsedRealtime()
+        val e = engine
+        if (e != null && isNavigating()) {
+            e.onTick(now)
+            val snap = e.snapshot()
+            val ocrAvg = if (secOcrFrames > 0) secOcrMs / secOcrFrames else -1
+            logger.log("odo", snap, heading,
+                "src=${if (arDistanceActive(now)) "arcore" else "steps"} ar_mode=$arMode ar_tracking=$arHealthy " +
+                "ar_reason=${arFailure ?: "-"} ar_progress_total=${fmt(arFusion.progressTotalM, 2)} " +
+                "ar_seg_progress=${fmt(arFusion.segmentProgressM, 2)} ar_path_total=${fmt(arFusion.pathTotalM, 2)} " +
+                "ar_flushed=${fmt(arFusion.flushedM, 2)} ar_losses=${arFusion.trackingLosses} ar_jumps=${arFusion.rejectedJumps} " +
+                "step_distance=${fmt(counterDistanceM, 2)} steps=$counterSteps steps_ignored=$stepsIgnoredForAr " +
+                "ocr_frames=$secOcrFrames ocr_text=$secOcrTextFrames ocr_landmark=$secOcrLandmarkFrames " +
+                "ocr_plate=$secOcrPlateFrames ocr_ms=$ocrAvg top_bright_max=${fmt(secTopBrightMax, 3)} " +
+                "pitch=${fmt(sensors.cameraPitchDeg, 0)} swing=${fmt(sensors.swingDps, 0)} backtrack=${snap.backtracking}")
+            updateUi(force = true)
+        }
+        secOcrFrames = 0; secOcrTextFrames = 0; secOcrLandmarkFrames = 0; secOcrPlateFrames = 0
+        secOcrMs = 0; secTopBrightMax = 0.0
+    }
+
+    /** True when camera tracking is measuring distance right now (step lengths are then ignored). */
+    private fun arDistanceActive(nowMs: Long): Boolean = arMode && arFusion.isHealthy(nowMs)
 
     private fun hasPermission(p: String) = ContextCompat.checkSelfPermission(this, p) == PackageManager.PERMISSION_GRANTED
 
@@ -261,8 +440,11 @@ class MainActivity : AppCompatActivity(), MotionSensors.Listener {
         lastStepLengthM = len
         counterDistanceM += len
         if (calibrating) { calibSteps++; calibAmplitudes += amp }
-        engine?.onStep(timeMs, len)
-        logger.log("step", engine?.snapshot(), heading, "source=$source len=${fmt(len, 3)} amp=${amp?.let { fmt(it, 3) } ?: "-"}")
+        // ARCore measures distance while it is tracking; steps only fill the gaps (crowd, blank wall, dark).
+        val usedForDistance = !arDistanceActive(timeMs)
+        if (usedForDistance) engine?.onStep(timeMs, len) else stepsIgnoredForAr++
+        logger.log("step", engine?.snapshot(), heading,
+            "source=$source len=${fmt(len, 3)} amp=${amp?.let { fmt(it, 3) } ?: "-"} distance=${if (usedForDistance) "steps" else "arcore"}")
         updateUi()
     }
 
@@ -276,23 +458,45 @@ class MainActivity : AppCompatActivity(), MotionSensors.Listener {
         updateUi()
     }
 
-    private fun onText(observations: List<TextObservation>, raw: String, processingMs: Long) {
+    private fun onText(observations: List<TextObservation>, raw: String, processingMs: Long, stats: FrameStats) {
         val now = SystemClock.elapsedRealtime()
         val flat = raw.replace('\n', ' ').trim()
         if (flat.isNotEmpty()) {
             lastOcrText = flat
             lastOcrMs = now
         }
-        // Remember the size of any route landmark seen (for plate-size calibration)
+        // Which route signs, and which room plates (any E3-06 room, for order), are in this frame?
+        var landmarkHit = false
+        var plateHit = false
         route?.let { r ->
-            for (o in observations) for (seg in r.segments) for (lm in seg.landmarks) {
-                if (LandmarkMatcher.matches(o.text, lm)) {
-                    lastMatchText = lm.text
-                    lastMatchHeight = o.heightFraction
+            for (o in observations) {
+                for (seg in r.segments) {
+                    for (lm in seg.landmarks) {
+                        if (LandmarkMatcher.matches(o.text, lm)) {
+                            landmarkHit = true
+                            lastMatchText = lm.text
+                            lastMatchHeight = o.heightFraction
+                            lastMatchLandmark = lm
+                        }
+                    }
+                    if ((seg.beforeTargetPlates + seg.pastTargetPlates).any { LandmarkMatcher.matches(o.text, it) }) plateHit = true
                 }
             }
         }
-        if (flat.any { it.isDigit() } && flat != lastLoggedOcr) {
+        secOcrFrames++
+        if (flat.isNotEmpty()) secOcrTextFrames++
+        if (landmarkHit) secOcrLandmarkFrames++
+        if (plateHit) secOcrPlateFrames++
+        secOcrMs += processingMs
+        secTopBrightMax = maxOf(secTopBrightMax, stats.topBrightFraction)
+        if (isNavigating() || diagnostics.running) {
+            logger.log("ocr_frame", engine?.snapshot(), heading,
+                "ms=$processingMs lines=${observations.size} chars=${flat.length} landmark=$landmarkHit plate=$plateHit " +
+                "top_bright=${fmt(stats.topBrightFraction, 3)} top_mean=${fmt(stats.topMean, 0)} " +
+                "pitch=${fmt(sensors.cameraPitchDeg, 0)} swing=${fmt(sensors.swingDps, 0)} src=${if (arMode) "arcore" else "camerax"}")
+        }
+        // Discovery: log ALL text read (not only room numbers), to find signs readable while walking straight.
+        if (flat.isNotEmpty() && flat != lastLoggedOcr) {
             lastLoggedOcr = flat
             logger.log("ocr", engine?.snapshot(), heading, "ms=$processingMs text=$flat")
         }
@@ -336,6 +540,7 @@ class MainActivity : AppCompatActivity(), MotionSensors.Listener {
         hardwareStepCheck = findViewById(R.id.hardwareStepCheck)
         adaptiveStepCheck = findViewById(R.id.adaptiveStepCheck)
         dimCheck = findViewById(R.id.dimCheck)
+        arCheck = findViewById(R.id.arCheck)
         guidanceVolumeEdit = findViewById(R.id.guidanceVolume)
         findViewById<View>(R.id.volumeUpButton).setOnClickListener { adjustVolume(AudioManager.ADJUST_RAISE) }
         findViewById<View>(R.id.volumeDownButton).setOnClickListener { adjustVolume(AudioManager.ADJUST_LOWER) }
@@ -466,8 +671,14 @@ class MainActivity : AppCompatActivity(), MotionSensors.Listener {
             return
         }
         val calib = d * lastMatchHeight
-        settings.plateSizeCalib = calib
-        plateCalibEdit.setText(fmt(calib, 4))
+        val lm = lastMatchLandmark
+        if (lm != null && lm.rangeFromSize) {
+            // A sign facing down the corridor (EXIT): its own calibration, used for "end of the corridor in N metres".
+            settings.signSizeCalib = settings.signSizeCalib + (LandmarkMatcher.normalise(lm.text) to calib)
+        } else {
+            settings.plateSizeCalib = calib
+            plateCalibEdit.setText(fmt(calib, 4))
+        }
         engine?.config = settings.toConfig()
         logger.log("plate_calib", engine?.snapshot(), heading, "plate=$lastMatchText distance=$d height=${fmt(lastMatchHeight, 4)} calib=${fmt(calib, 4)}")
         Toast.makeText(this, "Plate calibration = ${fmt(calib, 4)}", Toast.LENGTH_SHORT).show()
@@ -525,6 +736,7 @@ class MainActivity : AppCompatActivity(), MotionSensors.Listener {
         hardwareStepCheck.isChecked = settings.useHardwareStepDetector
         adaptiveStepCheck.isChecked = settings.adaptiveSteps
         dimCheck.isChecked = settings.dimWhileNavigating
+        arCheck.isChecked = settings.useArCore
         guidanceVolumeEdit.setText(settings.guidanceVolumePct.toString())
     }
 
@@ -538,6 +750,10 @@ class MainActivity : AppCompatActivity(), MotionSensors.Listener {
         stepFusion.reset(preferHardwareSteps)
         settings.adaptiveSteps = adaptiveStepCheck.isChecked
         settings.dimWhileNavigating = dimCheck.isChecked
+        if (settings.useArCore != arCheck.isChecked) {
+            settings.useArCore = arCheck.isChecked
+            applyVisionSetting()
+        }
         setDimmed(isNavigating() && !shieldUnlocked)
         stepModel.fixedM = settings.stepLengthM
         stepModel.adaptive = settings.adaptiveSteps
@@ -563,7 +779,8 @@ class MainActivity : AppCompatActivity(), MotionSensors.Listener {
         when (e.state) {
             NavState.IDLE, NavState.FINISHED -> startNavigation()
             NavState.AWAITING_CONTINUE -> e.continueAfterArrival()
-            else -> e.repeatInstruction()
+            // The sign could not be read: he found the door with his cane and confirms it.
+            else -> if (!e.confirmArrivalManually()) e.repeatInstruction()
         }
         updateUi(force = true)
     }
@@ -583,6 +800,13 @@ class MainActivity : AppCompatActivity(), MotionSensors.Listener {
         when (snap.state) {
             NavState.LOST -> parts += "Location uncertain. Please stop and face along the corridor."
             NavState.AWAITING_CONTINUE -> parts += "You are at ${snap.segmentTo}. Press volume up to continue."
+            NavState.TRACKING -> if (e.manualConfirmAvailable) {
+                parts += "I could not read the sign for ${snap.segmentTo}. If you are at the door, press volume up to confirm."
+            } else {
+                parts += "Heading to ${g.destination}, about ${g.remainingToDestinationM.toInt()} metres away."
+                parts += g.distanceM?.let { d -> if (d >= 1.5) "${g.title} in about ${d.toInt()} metres." else "${g.title} now." }
+                    ?: "${g.title}."
+            }
             else -> {
                 parts += "Heading to ${g.destination}, about ${g.remainingToDestinationM.toInt()} metres away."
                 parts += g.distanceM?.let { d -> if (d >= 1.5) "${g.title} in about ${d.toInt()} metres." else "${g.title} now." }
@@ -716,6 +940,10 @@ class MainActivity : AppCompatActivity(), MotionSensors.Listener {
             appendLine("Distance ${fmt(counterDistanceM, 1)} m  last step ${fmt(lastStepLengthM, 2)} m  " +
                 (if (stepModel.isAdaptiveActive) "adaptive (K=${fmt(stepModel.k, 3)})" else "fixed ${fmt(settings.stepLengthM, 3)} m") +
                 (if (calibrating) "  CALIBRATING ($calibSteps)" else ""))
+            appendLine("ARCore   " + (if (!arMode) "off ($arStatus)" else if (arHealthy) "TRACKING  ${fmt(arDistanceM, 1)} m, segment ${fmt(arFusion.segmentProgressM, 1)} m, ${stepsIgnoredForAr} steps ignored" else "not tracking (${arFailure ?: "waiting"}) -> using steps"))
+            appendLine("Camera   pitch ${fmt(sensors.cameraPitchDeg, 0)}°  swing ${fmt(sensors.swingDps, 0)}°/s" +
+                (if (snap?.backtracking == true) "   WALKING BACK to ${snap.segmentTo}" else "") +
+                (if (engine?.manualConfirmAvailable == true) "   waiting for manual confirm" else ""))
             appendLine("Heading  ${heading?.let { fmt(it, 0) + "°" } ?: "-"} (${sensors.headingSensorName})")
             appendLine("OCR      ${lastOcrText.take(60)} ($ocrAge)")
             if (lastMatchText.isNotEmpty()) appendLine("Plate    $lastMatchText  h=${fmt(lastMatchHeight, 4)}")

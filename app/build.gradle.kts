@@ -43,6 +43,8 @@ dependencies {
 
     // On-device text recognition. The model is bundled in the APK, so it works fully offline (report §9.2.2).
     implementation("com.google.mlkit:text-recognition:16.0.1")
+    // ARCore motion tracking (visual-inertial odometry). Optional at runtime: the app falls back to step counting.
+    implementation("com.google.ar:core:1.54.0")
 
     testImplementation("junit:junit:4.13.2")
 }

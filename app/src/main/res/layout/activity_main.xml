@@ -608,6 +608,12 @@
             </LinearLayout>
 
             <CheckBox
+                android:id="@+id/arCheck"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Use ARCore camera tracking for distance (steps as fallback)" />
+
+            <CheckBox
                 android:id="@+id/dimCheck"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"

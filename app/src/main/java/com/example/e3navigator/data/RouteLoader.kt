@@ -50,6 +50,7 @@ object RouteLoader {
                     confirmsArrival = l.optBoolean("confirmsArrival", false),
                     aliases = if (aliasArr == null) emptyList() else (0 until aliasArr.length()).map { aliasArr.getString(it) },
                     sightingDistanceM = l.optDoubleOrNull("sightingDistanceM"),
+                    rangeFromSize = l.optBoolean("rangeFromSize", false),
                 )
             }
             Segment(
@@ -63,6 +64,9 @@ object RouteLoader {
                 arrivalMessage = s.optStringOrNull("arrivalMessage"),
                 arrivalSide = s.optStringOrNull("arrivalSide")?.let { TurnDir.valueOf(it) },
                 maxSigmaM = s.optDoubleOrNull("maxSigmaM"),
+                endsAtWall = s.optBoolean("endsAtWall", false),
+                beforeTargetPlates = s.optStringList("beforeTargetPlates"),
+                pastTargetPlates = s.optStringList("pastTargetPlates"),
                 landmarks = landmarks,
             )
         }
@@ -71,6 +75,11 @@ object RouteLoader {
 
     private fun JSONObject.optStringOrNull(key: String): String? =
         if (has(key) && !isNull(key)) getString(key) else null
+
+    private fun JSONObject.optStringList(key: String): List<String> {
+        val arr = optJSONArray(key) ?: return emptyList()
+        return (0 until arr.length()).map { arr.getString(it) }
+    }
 
     private fun JSONObject.optDoubleOrNull(key: String): Double? =
         if (has(key) && !isNull(key)) getDouble(key) else null

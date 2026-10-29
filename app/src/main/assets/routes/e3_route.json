@@ -13,8 +13,25 @@
       "arrivalSide": "LEFT",
       "startInstruction": "With your back to Cheers, walk straight ahead down the main corridor.",
       "arrivalMessage": "You are at the door of tutorial room E3-06-02.",
+      "_roomOrder": "Rooms are numbered E3-06-01 to 07 from Cheers to the far end. Order only: reading another room's plate (when he turns to a door) tells which side of E3-06-02 he is on. Positions are not needed.",
+      "beforeTargetPlates": [
+        "E3-06-01"
+      ],
+      "pastTargetPlates": [
+        "E3-06-03",
+        "E3-06-04",
+        "E3-06-05",
+        "E3-06-06",
+        "E3-06-07"
+      ],
       "landmarks": [
-        { "id": "L1", "text": "E3-06-02", "positionM": 18.0, "confirmsArrival": true, "sightingDistanceM": 0.0 }
+        {
+          "id": "L1",
+          "text": "E3-06-02",
+          "positionM": 18.0,
+          "confirmsArrival": true,
+          "sightingDistanceM": 0.0
+        }
       ]
     },
     {
@@ -27,9 +44,18 @@
       "startTurn": "RIGHT",
       "startInstruction": "Turn right to face along the corridor, then walk straight. This is a long corridor.",
       "maxSigmaM": 7.0,
+      "endsAtWall": true,
+      "_endsAtWall": "closed double doors at the end: he cannot walk past, so position is held there and he is reminded to turn left",
       "landmarks": [
-        { "_note": "ceiling EXIT sign above the double doors at the corridor end, facing you as you walk",
-          "id": "L2", "text": "EXIT", "positionM": 55.0, "sightingDistanceM": 4.0 }
+        {
+          "_note": "hanging EXIT sign above the double doors at the corridor end, facing you as you walk. With the sign-size calibration set (testing tools), its distance is measured from the text size; otherwise assumed read from 4 m.",
+          "id": "L2",
+          "text": "EXIT",
+          "positionM": 55.0,
+          "sightingDistanceM": 4.0,
+          "rangeFromSize": true,
+          "announce": "End of the corridor in about {distance}."
+        }
       ]
     },
     {
@@ -64,8 +90,25 @@
       "startInstruction": "Walk straight back along the long corridor towards E3-06-02.",
       "arrivalMessage": "You are back at tutorial room E3-06-02.",
       "maxSigmaM": 7.0,
+      "_roomOrder": "Walking back towards Cheers the numbers fall: 07, 06 ... 03, then E3-06-02. The last 'before' plate (03) is the door just before E3-06-02.",
+      "beforeTargetPlates": [
+        "E3-06-07",
+        "E3-06-06",
+        "E3-06-05",
+        "E3-06-04",
+        "E3-06-03"
+      ],
+      "pastTargetPlates": [
+        "E3-06-01"
+      ],
       "landmarks": [
-        { "id": "L3", "text": "E3-06-02", "positionM": 47.0, "confirmsArrival": true, "sightingDistanceM": 0.0 }
+        {
+          "id": "L3",
+          "text": "E3-06-02",
+          "positionM": 47.0,
+          "confirmsArrival": true,
+          "sightingDistanceM": 0.0
+        }
       ]
     }
   ]

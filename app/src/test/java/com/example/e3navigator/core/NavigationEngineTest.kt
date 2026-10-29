@@ -420,6 +420,39 @@ class NavigationEngineTest {
         assertEquals(4.0, h.snap().positionM, 1e-9)
     }
 
+    // ---- End wall and camera odometry ----
+
+    private val wallRoute = Route(
+        "W", "dead end", listOf(
+            Segment("A", "start", "end wall", 30.0, EndAction.TURN_LEFT, endsAtWall = true, maxSigmaM = 7.0),
+            Segment("B", "end wall", "room", 10.0, EndAction.ARRIVE),
+        ),
+    )
+
+    @Test
+    fun deadEndHoldsPositionAndRemindsToTurn() {
+        val h = Harness(wallRoute)
+        h.start()
+        h.steps(60) // overcounted steps: 39 m on a 30 m corridor
+        assertEquals(NavState.TRACKING, h.snap().state) // no false "you passed the turn"
+        assertEquals(30.0, h.snap().positionM, 1e-9)
+        assertTrue(h.said("You are at the end of the corridor. Turn left"))
+        h.turn(TurnDir.LEFT, -90.0)
+        h.steps(3)
+        assertEquals(1, h.snap().segmentIndex)
+    }
+
+    @Test
+    fun cameraOdometryGrowsUncertaintySlower() {
+        val steps = Harness(route); steps.start()
+        val camera = Harness(route); camera.start()
+        repeat(20) { steps.t += 550; steps.engine.onStep(steps.t, 0.65) }
+        repeat(20) { camera.t += 550; camera.engine.onStep(camera.t, 0.65, driftFraction = 0.02) }
+        assertEquals(steps.snap().positionM, camera.snap().positionM, 1e-9)
+        assertEquals(0.5 + 13.0 * 0.10, steps.snap().sigmaM, 1e-9)
+        assertEquals(0.5 + 13.0 * 0.02, camera.snap().sigmaM, 1e-9)
+    }
+
     @Test
     fun plateSizeGivesRangeEstimate() {
         // calib 0.15: text box at 10% of image height => 1.5 m away

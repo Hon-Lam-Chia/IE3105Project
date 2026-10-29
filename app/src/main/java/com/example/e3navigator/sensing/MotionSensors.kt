@@ -8,8 +8,11 @@ import android.hardware.SensorManager
 import android.os.SystemClock
 import com.example.e3navigator.core.AccelStepDetector
 import com.example.e3navigator.core.StepAmplitudeTracker
+import kotlin.math.acos
+import kotlin.math.asin
 import kotlin.math.atan2
 import kotlin.math.hypot
+import kotlin.math.sqrt
 
 enum class StepSource { HARDWARE, ACCEL }
 
@@ -43,6 +46,16 @@ class MotionSensors(context: Context, private val listener: Listener) : SensorEv
     /** Bounce of the current step (peak-to-trough of filtered acceleration), for the adaptive step length. */
     val amplitude = StepAmplitudeTracker()
     private val rot = FloatArray(9)
+
+    /** Camera tilt: + = pointing up (sees the ceiling), - = pointing at the floor. Degrees. For the logs. */
+    @Volatile var cameraPitchDeg = 0.0
+        private set
+    /** How fast the camera's pointing direction is changing (lanyard swing/twist), RMS over ~1 s, deg/s. */
+    @Volatile var swingDps = 0.0
+        private set
+    private var lastFwd: DoubleArray? = null
+    private var lastRotMs = 0L
+    private var swingMeanSq = 0.0
     private var running = false
 
     val hasHardwareStepDetector: Boolean get() = stepSensor != null
@@ -87,6 +100,18 @@ class MotionSensors(context: Context, private val listener: Listener) : SensorEv
                 // Camera looks along the device's -Z axis. world = R * (0, 0, -1)
                 val east = -rot[2].toDouble()
                 val north = -rot[5].toDouble()
+                val up = -rot[8].toDouble()
+                cameraPitchDeg = Math.toDegrees(asin(up.coerceIn(-1.0, 1.0)))
+                lastFwd?.let { f ->
+                    val dt = (now - lastRotMs).coerceAtLeast(1) / 1000.0
+                    val dot = (f[0] * east + f[1] * north + f[2] * up).coerceIn(-1.0, 1.0)
+                    val rate = Math.toDegrees(acos(dot)) / dt
+                    val a = (dt / 1.0).coerceAtMost(1.0) // ~1 s smoothing
+                    swingMeanSq += a * (rate * rate - swingMeanSq)
+                    swingDps = sqrt(swingMeanSq)
+                }
+                lastFwd = doubleArrayOf(east, north, up)
+                lastRotMs = now
                 if (hypot(east, north) < 0.3) return // phone pointing almost straight up/down
                 var deg = Math.toDegrees(atan2(east, north))
                 if (deg < 0) deg += 360.0

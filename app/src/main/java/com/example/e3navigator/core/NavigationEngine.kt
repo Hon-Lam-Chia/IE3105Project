@@ -39,6 +39,8 @@ data class NavSnapshot(
     val awaitingStartTurn: Boolean,
     val lastLandmark: String?,
     val confidence: Confidence = Confidence.HIGH,
+    /** Walking back towards a destination he passed. */
+    val backtracking: Boolean = false,
 )
 
 /**
@@ -60,6 +62,7 @@ class NavigationEngine(
     private val out: (NavOutput) -> Unit,
 ) {
     private class PendingTurn(val sigmaAtTurn: Double) {
+        var driftM = 0.0
         var steps = 0
         var distM = 0.0
     }
@@ -70,7 +73,8 @@ class NavigationEngine(
     private var segIndex = 0
     private var s = 0.0
     private var sigmaFix = 0.0
-    private var distSinceFix = 0.0
+    /** Uncertainty accumulated since the last fix, in metres (sum of step length x drift fraction). */
+    private var driftAccum = 0.0
     private var totalSteps = 0
     private var netTurn = 0.0
     private var pending: PendingTurn? = null
@@ -79,6 +83,8 @@ class NavigationEngine(
     private var awaitingStartTurn = false
     private var startTurnSteps = 0
     private var startTurnDist = 0.0
+    private var startTurnDrift = 0.0
+    private var wallSteps = 0
     private var lastProgressS = 0.0
     private var lostSteps = 0
     private var carrySigma = 0.0
@@ -91,6 +97,30 @@ class NavigationEngine(
     private var approachCueWasVague = false
     private var arrivalLandmarkSeen = false
 
+    // Arrival at a door whose sign must be read
+    /** He passed the destination (a later room plate was read) and is walking back to it. */
+    private var backtrack = false
+    private var backtrackUsed = false
+    /** Extra walking allowed before "you may have passed it", after the plate just before the destination. */
+    private var overshootExtraM = 0.0
+    /** Re-give the "should be here, face the door" prompt once s reaches this (NaN = off). */
+    private var rearmAtS = Double.NaN
+    private var signWaitStartMs = -1L
+    private var signWaitFirstMs = -1L
+    private var signRetries = 0
+    private var manualOffered = false
+    private var manualArrival = false
+    private val orderCooldown = HashMap<String, Long>()
+
+    /** Latest time seen on any input (steps, text, ticks), for timers. */
+    private var lastNowMs = 0L
+    /** Last time the user moved (a step or camera-measured movement). */
+    private var lastMoveMs = 0L
+
+    /** Increases every time a route segment starts (the app re-bases camera odometry on it). */
+    var segmentEpoch = 0
+        private set
+
     private val announcedLandmarks = HashSet<String>()
     private val lastFixAt = HashMap<String, Long>()
     private var confirmer = LandmarkConfirmer(config.landmarkMinHits, config.landmarkWindowMs)
@@ -99,7 +129,7 @@ class NavigationEngine(
     val segment: Segment get() = route.segments[segIndex]
 
     /** Current 1-sigma position uncertainty in metres. */
-    val sigma: Double get() = sigmaFix + config.driftFraction * distSinceFix
+    val sigma: Double get() = sigmaFix + driftAccum
 
     val confidence: Confidence
         get() = when {
@@ -161,14 +191,61 @@ class NavigationEngine(
 
     /**
      * One detected step. [stepLengthM] is the per-step length from the adaptive step model;
-     * null = use the calibrated average.
+     * null = use the calibrated average. [driftFraction] is how unreliable this source of distance
+     * is (uncertainty grows by length x fraction); null = step counting's [NavConfig.driftFraction].
+     * Camera-based odometry (ARCore) passes a much smaller value.
      */
-    fun onStep(nowMs: Long, stepLengthM: Double? = null) {
-        step(stepLengthM)
+    fun onStep(nowMs: Long, stepLengthM: Double? = null, driftFraction: Double? = null) {
+        lastNowMs = maxOf(lastNowMs, nowMs)
+        step(stepLengthM, driftFraction, signed = false)
         noteConfidence()
     }
 
-    private fun step(stepLengthM: Double?) {
+    /**
+     * Movement measured by the camera (ARCore), already signed along the segment: positive =
+     * forward along the route, negative = walking back. Unlike a step, the direction is known.
+     */
+    fun onDisplacement(nowMs: Long, forwardM: Double, driftFraction: Double? = null) {
+        lastNowMs = maxOf(lastNowMs, nowMs)
+        step(forwardM, driftFraction, signed = true)
+        noteConfidence()
+    }
+
+    /** Called about once a second by the app: timers that run while the user stands still. */
+    fun onTick(nowMs: Long) {
+        lastNowMs = maxOf(lastNowMs, nowMs)
+        if (state != NavState.TRACKING || pending != null) return
+        val seg = segment
+        if (seg.endAction != EndAction.ARRIVE || !seg.hasArrivalLandmark || !announcedNow || manualOffered) return
+        if (signWaitStartMs < 0) signWaitStartMs = nowMs
+        if (nowMs - maxOf(signWaitStartMs, lastMoveMs) < config.signWaitMs) return
+        signWaitStartMs = nowMs
+        if (signRetries < config.signRetries) {
+            signRetries++
+            log("sign_wait_retry", "n=$signRetries s=${fmt(s)} sigma=${fmt(sigma)}")
+            speak("I can't read the sign yet. Take one small step forward, then face the door again.")
+        } else {
+            manualOffered = true
+            log("manual_confirm_offered", "s=${fmt(s)} sigma=${fmt(sigma)}")
+            haptic(HapticKind.WARNING)
+            speak("I can't confirm ${seg.to} from the sign. Use your cane to find the door. " +
+                "If it is the right door, press volume up to confirm.")
+        }
+    }
+
+    /** True when the user may confirm arrival himself (the sign could not be read). */
+    val manualConfirmAvailable: Boolean get() = state == NavState.TRACKING && manualOffered
+
+    /** The user confirms he is at the destination door. Returns false if not offered. */
+    fun confirmArrivalManually(): Boolean {
+        if (!manualConfirmAvailable) return false
+        manualArrival = true
+        log("manual_confirm", "s=${fmt(s)} sigma=${fmt(sigma)}")
+        arrive()
+        return true
+    }
+
+    private fun step(stepLengthM: Double?, driftFraction: Double?, signed: Boolean) {
         totalSteps++
         when (state) {
             NavState.LOST -> {
@@ -181,17 +258,22 @@ class NavigationEngine(
             NavState.TRACKING -> Unit
             else -> return
         }
-        val stepLen = stepLengthM ?: config.stepLengthM
+        val rawLen = stepLengthM ?: config.stepLengthM
+        // Steps carry no direction: while walking back to a passed destination they count backwards.
+        val stepLen = if (!signed && backtrack) -rawLen else rawLen
+        val stepDrift = abs(stepLen) * (driftFraction ?: config.driftFraction)
+        if (abs(stepLen) > 0.0) lastMoveMs = lastNowMs
 
         if (awaitingStartTurn) {
             startTurnSteps++
             startTurnDist += stepLen
+            startTurnDrift += stepDrift
             if (startTurnSteps < config.startTurnGraceSteps) return
             // User walked off without a detected start turn: assume it was made before "continue".
             awaitingStartTurn = false
             log("start_turn_assumed", "steps=$startTurnSteps")
             s += startTurnDist
-            distSinceFix += startTurnDist
+            driftAccum += startTurnDrift
             checkProgress()
             return
         }
@@ -199,15 +281,29 @@ class NavigationEngine(
         pending?.let { p ->
             p.steps++
             p.distM += stepLen
-            distSinceFix += stepLen
+            p.driftM += stepDrift
+            driftAccum += stepDrift
             if (p.steps >= config.turnConfirmSteps) commitTurn(p)
             return
         }
 
-        distSinceFix += stepLen
+        driftAccum += stepDrift
         // Always count the distance. A rotation away from the corridor is usually the phone twisting
         // on its mount or a dodge; if he really left the corridor, the uncertainty and overshoot checks catch it.
-        s += stepLen
+        s = (s + stepLen).coerceAtLeast(0.0)
+        // A corridor that ends at a wall: he physically cannot walk past the end, so the estimate
+        // cannot either. Extra steps there are shuffling at the wall; remind him to turn.
+        val seg0 = segment
+        if (seg0.endsAtWall && s > seg0.lengthM) {
+            s = seg0.lengthM
+            wallSteps++
+            val w = seg0.expectedEndTurn?.let { turnWord(it) }
+            if (w != null && pending == null && wallSteps % config.wallReminderSteps == 0) {
+                haptic(HapticKind.TURN_NOW)
+                speak("You are at the end of the corridor. Turn $w.", urgent = true)
+                log("cue_at_wall", "steps_at_wall=$wallSteps")
+            }
+        }
         if (offCourse && ++offCourseSteps >= config.offCourseTimeoutSteps) {
             offCourse = false
             netTurn = 0.0
@@ -289,6 +385,7 @@ class NavigationEngine(
 
     /** OCR results from one camera frame. */
     fun onText(observations: List<TextObservation>, nowMs: Long) {
+        lastNowMs = maxOf(lastNowMs, nowMs)
         if (state != NavState.TRACKING && state != NavState.LOST) return
         val countedThisFrame = HashSet<String>() // one hit per landmark per frame, however many text boxes match
         for (obs in observations) {
@@ -307,10 +404,116 @@ class NavigationEngine(
                 handleLandmark(chosen.first, chosen.second, obs.heightFraction, nowMs)
             }
         }
+        handleRoomOrder(observations, nowMs)
         noteConfidence()
     }
 
     // ------------------------------------------------------------------ internals
+
+    /**
+     * Room numbers in order (e.g. E3-06-01 ... 07): seeing another room's plate tells which side of
+     * the destination he is on. Order only; plate positions are not needed.
+     */
+    private fun handleRoomOrder(observations: List<TextObservation>, nowMs: Long) {
+        if (state != NavState.TRACKING && state != NavState.LOST) return
+        val seg = segment
+        if (seg.endAction != EndAction.ARRIVE) return
+        if (seg.beforeTargetPlates.isEmpty() && seg.pastTargetPlates.isEmpty()) return
+        val counted = HashSet<String>()
+        for (o in observations) {
+            for (p in seg.beforeTargetPlates) {
+                if (LandmarkMatcher.matches(o.text, p) && counted.add(p) && confirmOrder(p, nowMs)) {
+                    onBeforePlate(seg, p)
+                    return
+                }
+            }
+            for (p in seg.pastTargetPlates) {
+                if (LandmarkMatcher.matches(o.text, p) && counted.add(p) && confirmOrder(p, nowMs)) {
+                    onPastPlate(seg, p)
+                    return
+                }
+            }
+        }
+    }
+
+    private fun confirmOrder(plate: String, nowMs: Long): Boolean {
+        if (!confirmer.hit("order:$plate", nowMs)) return false
+        val last = orderCooldown[plate]
+        if (last != null && nowMs - last < config.landmarkCooldownMs) return false
+        orderCooldown[plate] = nowMs
+        return true
+    }
+
+    /** A plate BEFORE the destination: not there yet. */
+    private fun onBeforePlate(seg: Segment, plate: String) {
+        val adjacent = plate == seg.beforeTargetPlates.last()
+        log("plate_before_target", "plate=$plate adjacent=$adjacent s=${fmt(s)} sigma=${fmt(sigma)} state=$state backtrack=$backtrack")
+        haptic(HapticKind.CONFIRM)
+        val ahead = seg.arrivalSide?.let { " on your ${turnWord(it)}" } ?: ""
+        if (state == NavState.LOST) {
+            if (!adjacent) {
+                speak("That is $plate. ${seg.to} is further ahead.")
+                return
+            }
+            relocaliseNearTarget(seg.lengthM - config.pastPlateOffsetM, backwards = false)
+            speak("That is $plate. ${seg.to} is the next door ahead$ahead. Walk slowly.")
+            return
+        }
+        if (backtrack) {
+            // Walked back too far: the destination is behind him again.
+            relocaliseNearTarget(seg.lengthM - config.pastPlateOffsetM, backwards = false)
+            speak("That is $plate. You have gone back past ${seg.to}. Turn around; it is the next door.", urgent = true)
+            return
+        }
+        val nearTarget = announcedNow || seg.lengthM - s <= config.arrivalToleranceM + 1.0
+        if (nearTarget) {
+            // The estimate says "here", but this is the door before: keep looking a little further.
+            overshootExtraM = config.beforePlateAllowanceM
+            rearmAtS = s + 1.5
+            signRetries = 0
+            signWaitStartMs = -1L
+            speak("That is $plate. ${seg.to} is the next door ahead. Keep walking slowly.")
+        } else if (adjacent) {
+            speak("That is $plate. ${seg.to} is the next door ahead.")
+        }
+    }
+
+    /** A plate AFTER the destination: he has passed it, so turn around and walk back. */
+    private fun onPastPlate(seg: Segment, plate: String) {
+        val adjacent = plate == seg.pastTargetPlates.first()
+        log("plate_past_target", "plate=$plate adjacent=$adjacent s=${fmt(s)} sigma=${fmt(sigma)} state=$state")
+        haptic(HapticKind.WARNING)
+        if (backtrack && state == NavState.TRACKING) return // already walking back
+        val sPast = seg.lengthM + config.pastPlateOffsetM
+        relocaliseNearTarget(if (state == NavState.LOST) sPast else maxOf(s, sPast), backwards = true)
+        val where = if (adjacent) "it is the next door behind you" else "it is behind you"
+        speak("That is $plate. You have passed ${seg.to}. Turn around; $where.", urgent = true)
+    }
+
+    private fun relocaliseNearTarget(sNew: Double, backwards: Boolean) {
+        val wasLost = state == NavState.LOST
+        state = NavState.TRACKING
+        lostSteps = 0
+        s = sNew.coerceAtLeast(0.0)
+        if (wasLost) {
+            sigmaFix = config.orderFixSigmaM
+            driftAccum = 0.0
+        }
+        pending = null
+        offCourse = false
+        awaitingStartTurn = false
+        netTurn = 0.0
+        backtrack = backwards
+        if (backwards) backtrackUsed = true
+        overshootExtraM = if (backwards) 0.0 else config.beforePlateAllowanceM
+        rearmAtS = Double.NaN
+        announcedNow = false
+        announcedNear = true
+        signRetries = 0
+        signWaitStartMs = -1L
+        manualOffered = false
+        log("relocalised_by_room_order", "s=${fmt(s)} sigma=${fmt(sigma)} backtrack=$backwards wasLost=$wasLost")
+    }
 
     private fun chooseCandidate(cands: List<Pair<Int, Landmark>>): Pair<Int, Landmark>? {
         if (cands.isEmpty()) return null
@@ -343,11 +546,12 @@ class NavigationEngine(
             } else {
                 s = sObs
                 sigmaFix = config.landmarkSigmaM
-                distSinceFix = 0.0
+                driftAccum = 0.0
                 netTurn = 0.0
                 pending = null
                 offCourse = false
                 awaitingStartTurn = false
+                backtrack = false
             }
             state = NavState.TRACKING
             lostSteps = 0
@@ -355,7 +559,7 @@ class NavigationEngine(
             announcedLandmarks += lm.id
             log("relocalised", "seg=${segment.id} s=${fmt(s)}")
             haptic(HapticKind.CONFIRM)
-            speak("Location confirmed, ${lm.announce ?: lm.text}. ${guidanceSummary()}")
+            speak("Location confirmed, ${renderAnnounce(lm) ?: lm.text}. ${guidanceSummary()}")
             checkProgress()
             return
         }
@@ -388,7 +592,7 @@ class NavigationEngine(
         }
 
         if (lm.confirmsArrival) arrivalLandmarkSeen = true
-        if (lm.announce != null && announcedLandmarks.add(lm.id)) speak(lm.announce)
+        if (lm.announce != null && announcedLandmarks.add(lm.id)) renderAnnounce(lm)?.let { speak(it) }
         checkProgress()
     }
 
@@ -407,7 +611,7 @@ class NavigationEngine(
             s += k * innovation
             sigmaFix = sqrt((1 - k) * priorVar)
         }
-        distSinceFix = 0.0
+        driftAccum = 0.0
         log("position_fix", "s=${fmt(s)} sigma=${fmt(sigma)}")
         if (approachCueWasVague && sigma <= config.preciseCueMaxSigmaM) {
             // Now we know better: allow the exact "in about N metres" cue.
@@ -447,17 +651,26 @@ class NavigationEngine(
                     )
                     log("cue_turn_now", "remaining=${fmt(remaining)}")
                 }
-                if (-remaining > config.overshootM + sigma) {
+                if (!seg.endsAtWall && -remaining > config.overshootM + sigma) {
                     goLost("overshoot_turn", "You may have passed the $w turn. Please stop.")
                 }
             }
             EndAction.CONTINUE -> {
                 if (remaining <= 0) {
                     if (segIndex == route.segments.lastIndex) finish()
-                    else beginSegment(segIndex + 1, -remaining, sigmaFix, distSinceFix, speakInstruction = true)
+                    else beginSegment(segIndex + 1, -remaining, sigmaFix, driftAccum, speakInstruction = true)
                 }
             }
             EndAction.ARRIVE -> {
+                if (backtrack) {
+                    checkBacktrackArrival(seg, remaining)
+                    return
+                }
+                if (announcedNow && !rearmAtS.isNaN() && s >= rearmAtS) {
+                    // Read the plate before the destination; now far enough on to look again.
+                    announcedNow = false
+                    rearmAtS = Double.NaN
+                }
                 val side = seg.arrivalSide?.let { " on your ${turnWord(it)}" } ?: ""
                 if (!announcedNear && remaining <= announceAt && remaining > config.arrivalToleranceM) {
                     announcedNear = true
@@ -479,13 +692,55 @@ class NavigationEngine(
                         "${seg.to} should be here$side. Stop and turn ${turnWord(it)} to face the door so I can read the sign."
                     } ?: "${seg.to} should be just ahead. Slow down while I look for the sign."
                     speak(cap(prompt))
+                    signWaitStartMs = lastNowMs
+                    if (signWaitFirstMs < 0) signWaitFirstMs = lastNowMs
                     log("cue_looking_for_waypoint", "sigma=${fmt(sigma)}")
                 }
-                if (-remaining > config.overshootM + sigma) {
+                if (-remaining > config.overshootM + sigma + overshootExtraM) {
                     goLost("overshoot_waypoint", "You may have walked past ${seg.to}. Please stop.")
                 }
             }
         }
+    }
+
+    /** Walking back to a destination he passed (direction reversed, so the door is on the other side). */
+    private fun checkBacktrackArrival(seg: Segment, remaining: Double) {
+        if (abs(remaining) <= config.arrivalToleranceM &&
+            (sigma <= config.arrivalMaxSigmaM || arrivalLandmarkSeen || !seg.hasArrivalLandmark)
+        ) {
+            arrive()
+            return
+        }
+        if (!announcedNow && abs(remaining) <= config.arrivalToleranceM) {
+            announcedNow = true
+            signWaitStartMs = lastNowMs
+            if (signWaitFirstMs < 0) signWaitFirstMs = lastNowMs
+            val side = seg.arrivalSide?.let { turnWord(opposite(it)) }
+            speak(
+                if (side != null) "Stop. ${seg.to} should be here on your $side. Turn $side to face the door so I can read the sign."
+                else "Stop. ${seg.to} should be here. Face the door so I can read the sign.",
+                urgent = true,
+            )
+            log("cue_looking_for_waypoint", "backtrack sigma=${fmt(sigma)}")
+        }
+        if (remaining > config.overshootM + sigma) {
+            goLost("overshoot_backtrack", "You may have walked back past ${seg.to}. Please stop.")
+        }
+    }
+
+    private fun opposite(d: TurnDir): TurnDir = when (d) {
+        TurnDir.LEFT -> TurnDir.RIGHT
+        TurnDir.RIGHT -> TurnDir.LEFT
+        TurnDir.AROUND -> TurnDir.AROUND
+    }
+
+    /** Announcement text; "{distance}" becomes the distance left on the segment (skipped when a turn cue is due anyway). */
+    private fun renderAnnounce(lm: Landmark): String? {
+        val a = lm.announce ?: return null
+        if (!a.contains("{distance}")) return a
+        val remaining = segment.lengthM - s
+        if (remaining <= config.turnAnnounceM || sigma > config.preciseCueMaxSigmaM) return null
+        return a.replace("{distance}", metres(remaining))
     }
 
     /** "Still on track" update every [NavConfig.progressIntervalM] on long stretches. */
@@ -508,14 +763,22 @@ class NavigationEngine(
         val sStart = p.distM
         log("turn_committed", "steps_after=${p.steps}")
         haptic(HapticKind.CONFIRM)
-        beginSegment(next, sStart, minOf(p.sigmaAtTurn, config.turnFixSigmaM), sStart, speakInstruction = true)
+        beginSegment(next, sStart, minOf(p.sigmaAtTurn, config.turnFixSigmaM), p.driftM, speakInstruction = true)
     }
 
     private fun arrive() {
         val seg = segment
         carrySigma = minOf(sigma, config.landmarkSigmaM)
         haptic(HapticKind.ARRIVED)
-        log("arrived", "waypoint=${seg.to} s=${fmt(s)} sigma=${fmt(sigma)} landmark=$arrivalLandmarkSeen")
+        val source = when {
+            arrivalLandmarkSeen -> "sign"
+            manualArrival -> "manual"
+            !seg.hasArrivalLandmark -> "distance_no_sign"
+            else -> "distance"
+        }
+        val waited = if (signWaitFirstMs >= 0) lastNowMs - signWaitFirstMs else -1L
+        log("arrived", "waypoint=${seg.to} s=${fmt(s)} sigma=${fmt(sigma)} source=$source wait_ms=$waited " +
+            "retries=$signRetries backtracked=$backtrackUsed")
         if (segIndex == route.segments.lastIndex) {
             finish(seg.arrivalMessage ?: "You have arrived at ${seg.to}.")
         } else {
@@ -539,11 +802,12 @@ class NavigationEngine(
         speak(message, urgent = true)
     }
 
-    private fun beginSegment(i: Int, sStart: Double, sigmaFixNew: Double, distSince: Double, speakInstruction: Boolean) {
+    /** [drift] = uncertainty already accumulated since the last fix (metres). */
+    private fun beginSegment(i: Int, sStart: Double, sigmaFixNew: Double, drift: Double, speakInstruction: Boolean) {
         segIndex = i
         s = sStart
         sigmaFix = sigmaFixNew
-        distSinceFix = distSince
+        driftAccum = drift
         netTurn = 0.0
         pending = null
         offCourse = false
@@ -552,10 +816,23 @@ class NavigationEngine(
         announcedNear = false
         approachCueWasVague = false
         arrivalLandmarkSeen = false
+        backtrack = false
+        backtrackUsed = false
+        overshootExtraM = 0.0
+        rearmAtS = Double.NaN
+        signWaitStartMs = -1L
+        signWaitFirstMs = -1L
+        signRetries = 0
+        manualOffered = false
+        manualArrival = false
+        orderCooldown.clear()
+        segmentEpoch++
         val seg = segment
         awaitingStartTurn = seg.startTurn != null
         startTurnSteps = 0
         startTurnDist = 0.0
+        startTurnDrift = 0.0
+        wallSteps = 0
         lastProgressS = sStart
         log("segment_start", "seg=${seg.id} ${seg.from}->${seg.to} s=${fmt(s)} sigma=${fmt(sigma)}")
         if (speakInstruction) seg.startInstruction?.let { speak(it) }
@@ -586,6 +863,9 @@ class NavigationEngine(
     }
 
     private fun sightingDistance(lm: Landmark, heightFraction: Double): Double = when {
+        lm.rangeFromSize && heightFraction > 0 && (config.signSizeCalib[LandmarkMatcher.normalise(lm.text)] ?: 0.0) > 0 ->
+            (config.signSizeCalib.getValue(LandmarkMatcher.normalise(lm.text)) / heightFraction)
+                .coerceIn(config.minSightingDistanceM, config.maxSignRangeM)
         lm.sightingDistanceM != null -> lm.sightingDistanceM
         config.plateSizeCalib > 0 && heightFraction > 0 ->
             (config.plateSizeCalib / heightFraction).coerceIn(config.minSightingDistanceM, config.maxSightingDistanceM)
@@ -608,6 +888,7 @@ class NavigationEngine(
         awaitingStartTurn = awaitingStartTurn,
         lastLandmark = lastLandmark,
         confidence = confidence,
+        backtracking = backtrack,
     )
 
     private fun speak(text: String, urgent: Boolean = false) = out(NavOutput.Speak(text, urgent))
