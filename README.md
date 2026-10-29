@@ -125,6 +125,45 @@ The banner and the voice come from the same guidance logic (`core/Guidance.kt`, 
 
 ---
 
+## 6b. Fixes after the 29 Oct test walks (what the logs showed)
+
+The logged walks showed the phone on the lanyard swinging and twisting (camera direction changing at 60–160°/s, sometimes hanging face-down). That caused most of the problems, and **a fixed chest mount is the main fix**. Software changes made in response:
+
+| Problem on 29 Oct | Cause in the log | Change |
+|---|---|---|
+| "You may have turned off the corridor" over and over, "turn back" with no direction | phone twists counted as turns | twists must last 1.2 s (was 0.7 s) and persist for 3 steps before any warning; the warning says which way and how far ("Turn left, about a quarter turn"); no warning repeats within 4 s; "Good. You are facing along the corridor again" when fixed |
+| "Wrong way. Turn back, then turn right" | no direction | "Wrong way. The route goes right. Turn around / Turn right, about a quarter turn" |
+| "Location uncertain" 25+ times a minute | reminder every 8 counted moves | every 15 s, and says what to do: face the nearest door on your left or right, or face along the corridor |
+| Lost while standing at the end wall; "end of the corridor" 5× in 3 s | shuffling steps grew the uncertainty; reminder per step | steps at the wall add no uncertainty; reminder after 5 s, then 10 s, then every 20 s |
+| Position went backwards at the wall (55 → 49.8 m) | camera moved back as he turned on the spot | backward camera movement only counts when he has been told to walk back |
+| No "turn right now" after "in about 2 metres, turn right" | he reached the corner before the estimate did and stood still | standing still 3 s near the turn: "If your cane finds an opening on your right, turn right now" |
+| ARCore distance unreliable | tracking flickered on/off several times a second; position jumps | ARCore is trusted only after 1.5 s of uninterrupted tracking; a jump of more than 0.3 m between frames counts as a tracking loss; nothing is counted twice |
+| (found in replay) a blurred E3-06-02 read once as E3-06-07, a plate 55 m away | — | a sign implying an impossible jump (more than 4× uncertainty + 3 m) is ignored and logged as `landmark_implausible` |
+| Toilet announced ~2 m late | walkway length 16 m was a video guess | S3/S4 13.5 m (best guess: tape-measure it) |
+| E3-06-07 read at the corridor end but not used | not in the route | E3-06-07 (corner) and "M&E Services Duct" (just before the toilet) added as landmarks |
+
+These were checked by replaying the 29 Oct logs (logged steps, heading and signs at their real times; ARCore movement not replayed) through the new code: on the full-route walk the app spoke 18 times instead of 38, with no false "off the corridor" warnings and no "Location uncertain" at the end wall. A replay is only an approximation of a new walk.
+
+**Before the next walk:** fit a chest mount; do the 10 m step calibration in the testing tools (the walks used the uncalibrated 0.65 m default); tape-measure the walkway (toilet door to corner) and S2.
+
+---
+
+## 6c. Fixes after the 29 Oct evening walk
+
+| Problem | Cause in the log | Change |
+|---|---|---|
+| Corner turns not recognised (end of the long corridor: 2 minutes at the wall; toilet → corridor corner: lost for the whole return corridor) | he turned gradually (90° over ~6 s); the turn detector's reference followed the slow turn instead of detecting it | the reference only follows the heading while within 20° of it; heading smoothed against swing; once past 60° a turn keeps holding while above 45°. On the logged headings both corners are now detected (the left turn 2 min earlier) |
+| "E-3-June-0-2" | text-to-speech reads E3-06-02 as a date | room numbers are spoken digit by digit: "E 3, zero six, zero two" (screen and logs unchanged) |
+| Toilet found by distance only | no sign in the route | EXIT sign beside the toilet (read from ~3 m along the walkway) corrects the distance; the door label "E3-06 MALE" (read on every walk when facing the door) confirms arrival, so the toilet now works like E3-06-02: "Stop and turn left to face the door so I can read the sign". "FEMALE" never matches. |
+| Return corridor walked "Location uncertain" | lost at the corner; E3-06-06/07 were read but not on the return leg | E3-06-07 and E3-06-06 added at the start of the return corridor (rough positions: measure them); when lost at the corner, reading either resumes guidance; the EXIT seen at the walkway corner corrects the distance to the turn |
+| Risk: EXIT signs exist at Cheers, the corridor end and the toilet | — | a sign that appears in several places never moves a lost user to another part of the route; while lost, only the current or next segment can be recovered to |
+
+**Other classroom plates:** in all logged walks no plate was ever read while walking straight; they are read only when he faces a door. The app uses them when he does (E3-06-06/07 at the corner, 01 / 03+ around E3-06-02).
+
+**Still to measure:** walkway length (toilet door to corner), positions of E3-06-06 and E3-06-07 from the corner, and the 10 m step calibration.
+
+---
+
 ## 7. How it works (maps to report §8–9)
 
 ```

@@ -56,6 +56,7 @@ class NavigationEngineTest {
             while (engine.snapshot().positionM + engine.config.stepLengthM <= metres + 1e-9) steps(1)
         }
         fun turn(dir: TurnDir, angle: Double) { t += 1000; engine.onTurn(TurnEvent(dir, angle, t)) }
+        fun pause(ms: Long) { var left = ms; while (left > 0) { t += 1000; left -= 1000; engine.onTick(t) } }
         fun see(text: String, frames: Int = 2, heightFraction: Double = 0.0) = repeat(frames) {
             t += 300; engine.onText(listOf(TextObservation(text, heightFraction)), t)
         }
@@ -120,16 +121,16 @@ class NavigationEngineTest {
         h.steps(10) // 6.5 m, far from the 20 m junction
         h.turn(TurnDir.RIGHT, 85.0)
         assertEquals(0, h.snap().segmentIndex)
-        assertTrue(h.snap().offCourse)
-        assertTrue(h.said("turned off the corridor"))
-
+        assertFalse(h.snap().offCourse) // not yet: could be the phone twisting for a moment
         val before = h.snap().positionM
-        h.steps(3) // distance keeps counting even while the warning is active
-        assertEquals(before + 3 * 0.65, h.snap().positionM, 1e-9)
+        h.steps(3) // still facing away after 3 steps: now it is a warning, with which way to turn
+        assertTrue(h.snap().offCourse)
+        assertTrue(h.said("You may be facing off the corridor. Turn left, about a quarter turn"))
+        assertEquals(before + 3 * 0.65, h.snap().positionM, 1e-9) // distance keeps counting
 
         h.turn(TurnDir.LEFT, -83.0)
         assertFalse(h.snap().offCourse)
-        assertTrue(h.said("Back on route"))
+        assertTrue(h.said("You are facing along the corridor again"))
 
         h.walkTo(20.0)
         h.turn(TurnDir.RIGHT, 92.0)
@@ -143,10 +144,11 @@ class NavigationEngineTest {
         h.start()
         h.steps(5)
         h.turn(TurnDir.RIGHT, 75.0) // phone twists on its mount, user keeps walking straight
+        h.steps(3)
         assertTrue(h.snap().offCourse)
         h.steps(6)
         assertFalse(h.snap().offCourse)
-        assertEquals(11 * 0.65, h.snap().positionM, 1e-9)
+        assertEquals(14 * 0.65, h.snap().positionM, 1e-9)
         // and the real junction turn still works afterwards
         h.walkTo(20.2)
         h.turn(TurnDir.RIGHT, 90.0)
@@ -223,10 +225,13 @@ class NavigationEngineTest {
         assertEquals(NavState.LOST, h.snap().state)
         assertTrue(h.said("Location uncertain"))
 
-        // Steps while lost give no directions, only periodic reminders
+        // While lost: no directions, a reminder every 15 s (not every few steps: that chattered)
         val spokenBefore = h.speech().size
         h.steps(8)
+        assertEquals(spokenBefore, h.speech().size)
+        h.pause(15_000)
         assertEquals(spokenBefore + 1, h.speech().size)
+        assertTrue(h.speech().last().contains("Face the nearest door on your left or right"))
 
         h.see("E3-05-10")
         assertEquals(NavState.TRACKING, h.snap().state)
@@ -465,5 +470,95 @@ class NavigationEngineTest {
         h.see("E3-06-02", heightFraction = 0.10)
         h.walkTo(11.7)
         assertEquals(NavState.AWAITING_CONTINUE, h.snap().state)
+    }
+
+    // ---------------------------------------------------------------- from the 29 Oct walks
+
+    @Test
+    fun briefPhoneTwistsSayNothing() {
+        // Lanyard twist: 100 degrees away, back within 2 steps. Logged constantly on 29 Oct.
+        val h = Harness(route)
+        h.start()
+        h.steps(5)
+        repeat(4) {
+            h.turn(TurnDir.RIGHT, 100.0)
+            h.steps(2)
+            h.turn(TurnDir.LEFT, -100.0)
+            h.steps(2)
+        }
+        assertFalse(h.said("off the corridor"))
+        assertFalse(h.snap().offCourse)
+    }
+
+    @Test
+    fun offCourseWarningsDoNotChatter() {
+        val h = Harness(route)
+        h.start()
+        h.steps(5)
+        h.turn(TurnDir.RIGHT, 90.0)
+        h.steps(3)
+        h.turn(TurnDir.RIGHT, 30.0) // keeps twisting further within a few seconds
+        h.turn(TurnDir.RIGHT, 20.0)
+        assertEquals(1, h.speech().count { it.contains("off the corridor") })
+    }
+
+    @Test
+    fun wrongTurnSaysWhichWayToGo() {
+        val h = Harness(route)
+        h.start()
+        h.walkTo(20.0)
+        h.turn(TurnDir.LEFT, -90.0) // the route turns right
+        assertTrue(h.said("Wrong way. The route goes right. Turn around"))
+    }
+
+    @Test
+    fun turnCueWhenHeStopsAtTheCornerBeforeTheEstimate() {
+        // 29 Oct, toilet leg: "In about 2 metres, turn right", he reached the corner and stood for 51 s.
+        val h = Harness(route)
+        h.start()
+        h.walkTo(17.5)
+        assertTrue(h.said("turn right") || h.said("right turn"))
+        assertFalse(h.said("turn right now"))
+        h.pause(4000)
+        assertTrue(h.said("If your cane finds an opening on your right, turn right now"))
+        h.turn(TurnDir.RIGHT, 90.0)
+        h.steps(3)
+        assertEquals(1, h.snap().segmentIndex)
+    }
+
+    @Test
+    fun noStoppedCueFarFromTheTurn() {
+        val h = Harness(route)
+        h.start()
+        h.walkTo(8.0)
+        h.pause(10_000)
+        assertFalse(h.said("turn right now"))
+    }
+
+    @Test
+    fun shufflingAtTheEndWallNeitherGetsLostNorChatters() {
+        // 29 Oct: at the wall every step grew the uncertainty until "Location uncertain", and
+        // "You are at the end of the corridor" was said 5 times in 3 seconds.
+        val h = Harness(wallRoute)
+        h.start()
+        h.walkTo(30.0)
+        val sigmaAtWall = h.snap().sigmaM
+        repeat(40) { h.t += 150; h.engine.onStep(h.t) } // 6 s of shuffling, fast steps
+        assertEquals(NavState.TRACKING, h.snap().state)
+        assertEquals(sigmaAtWall, h.snap().sigmaM, 0.2)
+        assertTrue(h.speech().count { it.contains("end of the corridor") } <= 2)
+    }
+
+    @Test
+    fun backwardCameraMovementIsIgnoredUnlessWalkingBack() {
+        // Turning on the spot at the wall moved the camera back and s went 55 -> 49.8 on 29 Oct.
+        val h = Harness(route)
+        h.start()
+        h.walkTo(10.0)
+        val s0 = h.snap().positionM
+        h.t += 300; h.engine.onDisplacement(h.t, -0.6, 0.03)
+        assertEquals(s0, h.snap().positionM, 1e-9)
+        h.t += 300; h.engine.onDisplacement(h.t, 0.6, 0.03)
+        assertEquals(s0 + 0.6, h.snap().positionM, 1e-9)
     }
 }

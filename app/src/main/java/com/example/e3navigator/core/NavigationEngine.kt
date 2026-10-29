@@ -80,6 +80,13 @@ class NavigationEngine(
     private var pending: PendingTurn? = null
     private var offCourse = false
     private var offCourseSteps = 0
+    /** A rotation away from the corridor that has not yet lasted long enough to warn about. */
+    private var offCoursePending = false
+    private var offCoursePendingSteps = 0
+    private var lastWarningMs = Long.MIN_VALUE / 2
+    private var lastWallCueMs = Long.MIN_VALUE / 2
+    private var wallCues = 0
+    private var lastLostCueMs = Long.MIN_VALUE / 2
     private var awaitingStartTurn = false
     private var startTurnSteps = 0
     private var startTurnDist = 0.0
@@ -214,7 +221,13 @@ class NavigationEngine(
     /** Called about once a second by the app: timers that run while the user stands still. */
     fun onTick(nowMs: Long) {
         lastNowMs = maxOf(lastNowMs, nowMs)
+        if (state == NavState.LOST && nowMs - lastLostCueMs >= config.lostReminderMs) {
+            lastLostCueMs = nowMs
+            speak(LOST_MESSAGE, urgent = true)
+            return
+        }
         if (state != NavState.TRACKING || pending != null) return
+        stoppedNearTurnCue(nowMs)
         val seg = segment
         if (seg.endAction != EndAction.ARRIVE || !seg.hasArrivalLandmark || !announcedNow || manualOffered) return
         if (signWaitStartMs < 0) signWaitStartMs = nowMs
@@ -233,6 +246,26 @@ class NavigationEngine(
         }
     }
 
+    /**
+     * "In about 2 metres, turn right" was given, and now he has stood still near the turn: he has
+     * probably reached it and the distance estimate is a little short. Tell him to turn if his
+     * cane finds the opening, rather than waiting for the estimate to catch up.
+     */
+    private fun stoppedNearTurnCue(nowMs: Long) {
+        if (offCourse || awaitingStartTurn) return
+        val seg = segment
+        val dir = seg.expectedEndTurn ?: return
+        if (!announcedSoon || announcedNow || lastMoveMs <= 0L) return
+        if (nowMs - lastMoveMs < config.stoppedTurnCueMs) return
+        val remaining = seg.lengthM - s
+        if (remaining > config.turnAnnounceM + sigma + 1.0) return
+        announcedNow = true
+        val w = turnWord(dir)
+        haptic(HapticKind.TURN_NOW)
+        speak("If your cane finds an opening on your $w, turn $w now.", urgent = true)
+        log("cue_turn_now_stopped", "remaining=${fmt(remaining)} sigma=${fmt(sigma)}")
+    }
+
     /** True when the user may confirm arrival himself (the sign could not be read). */
     val manualConfirmAvailable: Boolean get() = state == NavState.TRACKING && manualOffered
 
@@ -246,6 +279,9 @@ class NavigationEngine(
     }
 
     private fun step(stepLengthM: Double?, driftFraction: Double?, signed: Boolean) {
+        // Camera odometry going backwards while he is not walking back is the lanyard swinging or
+        // him turning on the spot (the camera sits in front of his body), not real movement.
+        if (signed && !backtrack && (stepLengthM ?: 0.0) < 0.0) return
         totalSteps++
         when (state) {
             NavState.LOST -> {
@@ -287,25 +323,40 @@ class NavigationEngine(
             return
         }
 
-        driftAccum += stepDrift
         // Always count the distance. A rotation away from the corridor is usually the phone twisting
         // on its mount or a dodge; if he really left the corridor, the uncertainty and overshoot checks catch it.
-        s = (s + stepLen).coerceAtLeast(0.0)
-        // A corridor that ends at a wall: he physically cannot walk past the end, so the estimate
-        // cannot either. Extra steps there are shuffling at the wall; remind him to turn.
         val seg0 = segment
-        if (seg0.endsAtWall && s > seg0.lengthM) {
+        val newS = (s + stepLen).coerceAtLeast(0.0)
+        if (seg0.endsAtWall && newS > seg0.lengthM) {
+            // A corridor that ends at a wall: he physically cannot walk past the end, so the estimate
+            // cannot either. Steps there are shuffling at the wall: they add no uncertainty (that
+            // used to push him into "location uncertain" while standing at the wall).
             s = seg0.lengthM
             wallSteps++
             val w = seg0.expectedEndTurn?.let { turnWord(it) }
-            if (w != null && pending == null && wallSteps % config.wallReminderSteps == 0) {
+            // 5 s, then 10 s, then every 20 s: he is searching for the turn, not ignoring it.
+            val interval = config.wallReminderMs * (1L shl minOf(wallCues, 2))
+            if (w != null && pending == null && wallSteps >= 2 && lastNowMs - lastWallCueMs >= interval) {
+                lastWallCueMs = lastNowMs
+                wallCues++
                 haptic(HapticKind.TURN_NOW)
                 speak("You are at the end of the corridor. Turn $w.", urgent = true)
                 log("cue_at_wall", "steps_at_wall=$wallSteps")
             }
+        } else {
+            driftAccum += stepDrift
+            s = newS
         }
-        if (offCourse && ++offCourseSteps >= config.offCourseTimeoutSteps) {
+        if (offCoursePending && ++offCoursePendingSteps >= config.offCourseConfirmSteps) {
+            offCoursePending = false
+            offCourse = true
+            offCourseSteps = 0
+            log("off_course", "net=${fmt(netTurn)} s=${fmt(s)} (rotation lasted ${config.offCourseConfirmSteps} steps)")
+            warn("You may be facing off the corridor. ${correction(-netTurn)}")
+        }
+        else if (offCourse && ++offCourseSteps >= config.offCourseTimeoutSteps) {
             offCourse = false
+            offCoursePending = false
             netTurn = 0.0
             log("off_course_timeout", "steps=$offCourseSteps (assuming the phone twisted, not the user)")
         }
@@ -318,6 +369,7 @@ class NavigationEngine(
     }
 
     fun onTurn(ev: TurnEvent) {
+        lastNowMs = maxOf(lastNowMs, ev.timestampMs)
         log("turn_event", "dir=${ev.direction} angle=${fmt(ev.angleDeg)} s=${fmt(s)} sigma=${fmt(sigma)} state=$state")
         if (state != NavState.TRACKING) return
         netTurn += ev.angleDeg
@@ -340,6 +392,7 @@ class NavigationEngine(
                 if (pending == null) {
                     pending = PendingTurn(sigma)
                     offCourse = false
+                    offCoursePending = false
                     log("turn_accepted", "net=${fmt(netTurn)} s=${fmt(s)}")
                     haptic(HapticKind.CONFIRM)
                     speak("Good. Now walk straight ahead.")
@@ -351,8 +404,8 @@ class NavigationEngine(
                 }
                 if (abs(netTurn) >= config.offCourseDeg) {
                     log("wrong_turn", "net=${fmt(netTurn)} expected=$expected")
-                    haptic(HapticKind.WARNING)
-                    speak("Wrong way. Turn back, then turn ${turnWord(expected)}.", urgent = true)
+                    val needed = (if (expected == TurnDir.LEFT) -90.0 else 90.0) - netTurn
+                    warn("Wrong way. The route goes ${turnWord(expected)}. ${correction(needed)}")
                 }
             }
             return
@@ -366,19 +419,24 @@ class NavigationEngine(
 
         // Not at a junction where a turn is expected.
         if (abs(netTurn) >= config.offCourseDeg) {
-            if (!offCourse) {
-                offCourse = true
-                offCourseSteps = 0
-                log("off_course", "net=${fmt(netTurn)} s=${fmt(s)} (rotation away from junction)")
-                haptic(HapticKind.WARNING)
-                speak("You may have turned off the corridor. Turn back to continue.", urgent = true)
+            if (offCourse) {
+                // Still facing away (or further away): repeat which way to turn, not too often.
+                warn("You are still facing off the corridor. ${correction(-netTurn)}")
+            } else if (!offCoursePending) {
+                // Wait a few steps: a phone twisting on a lanyard looks exactly like this for a moment.
+                offCoursePending = true
+                offCoursePendingSteps = 0
+                log("off_course_candidate", "net=${fmt(netTurn)} s=${fmt(s)}")
             }
         } else if (offCourse) {
             offCourse = false
+            offCoursePending = false
             log("back_on_route", "net=${fmt(netTurn)}")
             haptic(HapticKind.CONFIRM)
-            speak("Back on route.")
+            speak("Good. You are facing along the corridor again.")
         } else {
+            if (offCoursePending) log("off_course_candidate_cleared", "net=${fmt(netTurn)}")
+            offCoursePending = false
             log("turn_ignored", "net=${fmt(netTurn)} s=${fmt(s)}")
         }
     }
@@ -501,6 +559,7 @@ class NavigationEngine(
         }
         pending = null
         offCourse = false
+        offCoursePending = false
         awaitingStartTurn = false
         netTurn = 0.0
         backtrack = backwards
@@ -520,13 +579,18 @@ class NavigationEngine(
         fun priority(segI: Int): Int? = when {
             segI == segIndex -> 0
             segI == segIndex + 1 -> 1
-            state == NavState.LOST -> 2 + abs(segI - segIndex) + (if (segI < segIndex) 1 else 0)
+            // Lost: the current or next segment only (handled above), never an earlier or a far
+            // later one. The return leg passes the same rooms as the outward leg: reading E3-06-06
+            // when lost on the way out must not jump to the return leg.
+            state == NavState.LOST -> null
             else -> null
         }
         // Same priority (e.g. two EXIT signs on one segment): take the one nearest the current estimate.
         fun gap(c: Pair<Int, Landmark>): Double =
             if (c.first == segIndex) abs(c.second.positionM - (c.second.sightingDistanceM ?: config.sightingDistanceM) - s) else c.second.positionM
-        return cands.mapNotNull { c -> priority(c.first)?.let { it to c } }
+        // Lost: a sign that also appears elsewhere (EXIT) may only correct the current segment.
+        val usable = if (state == NavState.LOST) cands.filter { it.first == segIndex || !it.second.repeatedElsewhere } else cands
+        return usable.mapNotNull { c -> priority(c.first)?.let { it to c } }
             .minWithOrNull(compareBy<Pair<Int, Pair<Int, Landmark>>> { it.first }.thenBy { gap(it.second) })?.second
     }
 
@@ -540,16 +604,18 @@ class NavigationEngine(
         lastLandmark = lm.text
         log("landmark_confirmed", "id=${lm.id} text=${lm.text} seg=${route.segments[segI].id} sObs=${fmt(sObs)} s=${fmt(s)} sigma=${fmt(sigma)} range=${fmt(d)} state=$state")
 
+        val lmSigma = lm.sigmaM ?: config.landmarkSigmaM
         if (state == NavState.LOST) {
             if (segI != segIndex) {
-                beginSegment(segI, sObs, config.landmarkSigmaM, 0.0, speakInstruction = false)
+                beginSegment(segI, sObs, lmSigma, 0.0, speakInstruction = false)
             } else {
                 s = sObs
-                sigmaFix = config.landmarkSigmaM
+                sigmaFix = lmSigma
                 driftAccum = 0.0
                 netTurn = 0.0
                 pending = null
                 offCourse = false
+                offCoursePending = false
                 awaitingStartTurn = false
                 backtrack = false
             }
@@ -559,7 +625,7 @@ class NavigationEngine(
             announcedLandmarks += lm.id
             log("relocalised", "seg=${segment.id} s=${fmt(s)}")
             haptic(HapticKind.CONFIRM)
-            speak("Location confirmed, ${renderAnnounce(lm) ?: lm.text}. ${guidanceSummary()}")
+            speak("Location confirmed. " + (renderAnnounce(lm)?.let { "$it " } ?: "") + guidanceSummary())
             checkProgress()
             return
         }
@@ -570,7 +636,7 @@ class NavigationEngine(
                 log("landmark_ignored", "turn pending")
                 return
             }
-            fuse(sObs)
+            if (!fuse(sObs, lmSigma)) return
         } else if (segI == segIndex + 1) {
             val seg = segment
             val nearEnd = s >= seg.lengthM - config.turnWindowM - sigma
@@ -583,7 +649,7 @@ class NavigationEngine(
             }
             if (pending == null && seg.expectedEndTurn != null) log("turn_inferred_from_landmark", "id=${lm.id}")
             val hadTurn = pending != null || seg.expectedEndTurn != null
-            beginSegment(segI, sObs, config.landmarkSigmaM, 0.0, speakInstruction = false)
+            beginSegment(segI, sObs, lmSigma, 0.0, speakInstruction = false)
             if (hadTurn) speak("You have turned.")
             route.segments[segI].startInstruction?.let { speak(it) }
         } else {
@@ -596,16 +662,20 @@ class NavigationEngine(
         checkProgress()
     }
 
-    /** 1-D Kalman update of the along-segment position with a landmark observation. */
-    private fun fuse(sObs: Double) {
+    /** 1-D Kalman update of the along-segment position with a landmark observation. False = rejected. */
+    private fun fuse(sObs: Double, obsSigma: Double = config.landmarkSigmaM): Boolean {
         val priorVar = sigma * sigma
-        val obsVar = config.landmarkSigmaM * config.landmarkSigmaM
+        val obsVar = obsSigma * obsSigma
         val innovation = sObs - s
+        if (abs(innovation) > config.maxFixJumpSigmas * sigma + config.maxFixJumpExtraM) {
+            log("landmark_implausible", "sObs=${fmt(sObs)} s=${fmt(s)} sigma=${fmt(sigma)} (would jump ${fmt(innovation)} m: misread?)")
+            return false
+        }
         if (abs(innovation) > 3.0 * sqrt(priorVar + obsVar)) {
             // The camera reading is far more trustworthy than a badly drifted step count.
             log("large_correction", "from=${fmt(s)} to=${fmt(sObs)}")
             s = sObs
-            sigmaFix = config.landmarkSigmaM
+            sigmaFix = obsSigma
         } else {
             val k = priorVar / (priorVar + obsVar)
             s += k * innovation
@@ -619,6 +689,7 @@ class NavigationEngine(
             announcedSoon = false
             announcedNear = false
         }
+        return true
     }
 
     private fun checkProgress() {
@@ -728,6 +799,28 @@ class NavigationEngine(
         }
     }
 
+    /** Spoken correction for a signed rotation still needed (degrees, + = right). */
+    private fun correction(neededDeg: Double): String {
+        val c = TurnDetector.angleDiff(neededDeg, 0.0)
+        return when {
+            abs(c) >= 135.0 -> "Turn around, then walk straight."
+            abs(c) >= 30.0 -> "Turn ${if (c > 0) "right" else "left"}, about a quarter turn, then walk straight."
+            c > 0 -> "Turn slightly right."
+            else -> "Turn slightly left."
+        }
+    }
+
+    /** A warning, at most once per [NavConfig.warningCooldownMs] so a twisting phone cannot make it chatter. */
+    private fun warn(text: String) {
+        if (lastNowMs - lastWarningMs < config.warningCooldownMs) {
+            log("warning_suppressed", text)
+            return
+        }
+        lastWarningMs = lastNowMs
+        haptic(HapticKind.WARNING)
+        speak(text, urgent = true)
+    }
+
     private fun opposite(d: TurnDir): TurnDir = when (d) {
         TurnDir.LEFT -> TurnDir.RIGHT
         TurnDir.RIGHT -> TurnDir.LEFT
@@ -797,6 +890,8 @@ class NavigationEngine(
         state = NavState.LOST
         pending = null
         lostSteps = 0
+        offCoursePending = false
+        lastLostCueMs = lastNowMs
         log("lost", "reason=$reason s=${fmt(s)} sigma=${fmt(sigma)}")
         haptic(HapticKind.WARNING)
         speak(message, urgent = true)
@@ -811,6 +906,7 @@ class NavigationEngine(
         netTurn = 0.0
         pending = null
         offCourse = false
+        offCoursePending = false
         announcedSoon = false
         announcedNow = false
         announcedNear = false
@@ -833,6 +929,7 @@ class NavigationEngine(
         startTurnDist = 0.0
         startTurnDrift = 0.0
         wallSteps = 0
+        wallCues = 0
         lastProgressS = sStart
         log("segment_start", "seg=${seg.id} ${seg.from}->${seg.to} s=${fmt(s)} sigma=${fmt(sigma)}")
         if (speakInstruction) seg.startInstruction?.let { speak(it) }
@@ -847,8 +944,8 @@ class NavigationEngine(
                 "Walk straight. Turn ${turnWord(seg.expectedEndTurn!!)} in about ${metres(remaining)}."
             seg.expectedEndTurn != null -> "Turn ${turnWord(seg.expectedEndTurn!!)} now."
             seg.endAction == EndAction.ARRIVE && remaining > 0.5 ->
-                "Walk straight. ${seg.to} in about ${metres(remaining)}."
-            seg.endAction == EndAction.ARRIVE -> "${seg.to} should be just ahead."
+                "Walk straight. ${cap(seg.to)} in about ${metres(remaining)}."
+            seg.endAction == EndAction.ARRIVE -> "${cap(seg.to)} should be just ahead."
             else -> "Walk straight."
         }
     }
@@ -897,7 +994,8 @@ class NavigationEngine(
 
     companion object {
         const val CONTINUE_PROMPT = "Press volume up when you are ready to continue."
-        const val LOST_MESSAGE = "Location uncertain. Please stop and face along the corridor so I can find a room sign."
+        const val LOST_MESSAGE = "Location uncertain. Please stop. Face the nearest door on your left or right, " +
+            "or face along the corridor, so I can read a sign."
 
         private fun fmt(x: Double) = String.format(java.util.Locale.US, "%.2f", x)
 

@@ -14,29 +14,33 @@ import kotlin.math.hypot
  *  - For the first [axisLockM] metres progress is the straight-line distance from the origin.
  *    After that, progress is the position projected onto the corridor direction
  *    (origin -> farthest point reached). Sideways movement (swing, dodging, stepping into a door
- *    recess) adds almost nothing; walking back (e.g. "you passed it, turn around") gives
- *    NEGATIVE progress.
+ *    recess) adds almost nothing; walking back gives NEGATIVE progress.
  *  - Progress is reported in steps of at least [chunkM], so millimetre jitter never adds up.
  *  - Only horizontal position is used (ARCore's y axis is up), so up-and-down bounce never counts.
  *
- * Hand-over with step counting (no double counting, no lost distance):
- *  - When tracking is lost, the part-chunk walked since the last report is reported at once,
- *    then step counting takes over.
- *  - When tracking returns, the distance walked during the gap was already covered by steps, so
- *    progress is re-based (the gap is not reported again).
- *  - If no pose arrives for [staleMs] (app paused, camera stalled) ARCore is not trusted.
- *  - A position jump of more than [jumpRejectM] between two frames (ARCore re-localising) is
- *    removed rather than counted.
+ * When ARCore is trusted (the 29 Oct walks showed it flickering on and off several times a second
+ * on a swinging lanyard, with frequent position jumps; trusting it then double-counted and lost
+ * distance):
+ *  - Only after it has tracked WITHOUT interruption for [stableMs]. Until then step counting is
+ *    used and ARCore's movement is not reported (so nothing is counted twice).
+ *  - A move of more than [jumpRejectM] between two frames (faster than anyone walks) is treated
+ *    as a tracking loss, not as movement. Impossible coordinates likewise.
+ *  - When tracking is lost after a trusted period, the part-chunk walked since the last report
+ *    is reported at once, then step counting takes over.
+ *  - When it returns, the gap (covered by steps) is not reported again.
+ *  - No pose for [staleMs] (app paused, camera stalled): not trusted.
  *
  * [pathTotalM] keeps the old "sum of 0.5 m camera moves" figure, for comparison in the logs only.
  */
 class ArOdometryFusion(
     private val chunkM: Double = 0.5,
-    private val jumpRejectM: Double = 2.0,
+    private val jumpRejectM: Double = 0.3,
     private val staleMs: Long = 500,
     private val axisLockM: Double = 2.0,
+    private val stableMs: Long = 1500,
 ) {
     private var tracking = false
+    private var trackingSinceMs = 0L
     private var lastPoseMs = Long.MIN_VALUE / 2
 
     private var lastX = Double.NaN
@@ -48,9 +52,8 @@ class ArOdometryFusion(
     private var axisLocked = false
     private var farthestM = 0.0
     private var originPending = true
-    /** Progress already reported since the origin. */
+    /** Progress already reported (or absorbed while not trusted) since the origin. */
     private var reported = 0.0
-    private var rebaseOnNextPose = false
 
     private var pathAnchorX = Double.NaN
     private var pathAnchorZ = Double.NaN
@@ -61,7 +64,7 @@ class ArOdometryFusion(
     /** Signed progress reported to navigation since the app started. */
     var progressTotalM = 0.0
         private set
-    /** Part-chunks reported at tracking loss (should be small; for the log). */
+    /** Part-chunks reported at tracking loss (for the log). */
     var flushedM = 0.0
         private set
     var rejectedJumps = 0
@@ -73,8 +76,10 @@ class ArOdometryFusion(
     val segmentProgressM: Double
         get() = if (originPending || lastX.isNaN()) 0.0 else progressAt(lastX, lastZ, lock = false)
 
+    private fun stable(nowMs: Long) = tracking && nowMs - trackingSinceMs >= stableMs
+
     /** True when ARCore distance should be used and step counting ignored. */
-    fun isHealthy(nowMs: Long): Boolean = tracking && nowMs - lastPoseMs <= staleMs
+    fun isHealthy(nowMs: Long): Boolean = stable(nowMs) && nowMs - lastPoseMs <= staleMs
 
     /** A new route segment started: measure progress from here, along a new direction. */
     fun resetOrigin() {
@@ -89,41 +94,24 @@ class ArOdometryFusion(
      * Returns signed forward progress to report now (0.0 if none).
      */
     fun onPose(nowMs: Long, x: Double, z: Double, isTracking: Boolean): Double {
-        if (!isTracking) {
-            if (!tracking) return 0.0
-            tracking = false
-            trackingLosses++
-            rebaseOnNextPose = true
-            pathAnchorX = Double.NaN
-            // Report the part-chunk walked since the last report, so dropouts do not lose distance.
-            if (originPending || lastX.isNaN()) return 0.0
-            val residual = progressAt(lastX, lastZ, lock = false) - reported
-            if (abs(residual) < 0.05 || abs(residual) >= chunkM) return 0.0
-            reported += residual
-            flushedM += residual
-            progressTotalM += residual
-            return residual
-        }
+        val sane = x.isFinite() && z.isFinite() && abs(x) < 10_000 && abs(z) < 10_000
+        if (!isTracking || !sane) return lose(nowMs)
 
-        if (tracking && !lastX.isNaN()) {
-            val jx = x - lastX
-            val jz = z - lastZ
-            if (hypot(jx, jz) > jumpRejectM) {
-                // Re-localisation jump: shift the reference points by the jump so it is not counted.
-                rejectedJumps++
-                originX += jx; originZ += jz
-                pathAnchorX += jx; pathAnchorZ += jz
-            }
+        if (tracking && !lastX.isNaN() && hypot(x - lastX, z - lastZ) > jumpRejectM) {
+            // Faster than walking: ARCore re-localised. Not movement; start trusting it afresh.
+            rejectedJumps++
+            val flushed = lose(nowMs)
+            beginTracking(nowMs, x, z)
+            return flushed
         }
-        tracking = true
+        if (!tracking) beginTracking(nowMs, x, z)
         lastPoseMs = nowMs
         lastX = x
         lastZ = z
 
-        // Diagnostic path length (the old method).
         if (pathAnchorX.isNaN()) { pathAnchorX = x; pathAnchorZ = z } else {
             val d = hypot(x - pathAnchorX, z - pathAnchorZ)
-            if (d >= chunkM && d <= jumpRejectM) { pathTotalM += d; pathAnchorX = x; pathAnchorZ = z }
+            if (d >= chunkM) { pathTotalM += d; pathAnchorX = x; pathAnchorZ = z }
         }
 
         if (originPending) {
@@ -132,13 +120,11 @@ class ArOdometryFusion(
             axisLocked = false
             farthestM = 0.0
             reported = 0.0
-            rebaseOnNextPose = false
             return 0.0
         }
         val p = progressAt(x, z, lock = true)
-        if (rebaseOnNextPose) {
-            // The gap was walked on step counting; do not report it again.
-            rebaseOnNextPose = false
+        if (!stable(nowMs)) {
+            // Not trusted yet: step counting covers this time. Absorb it so it is never reported later.
             reported = p
             return 0.0
         }
@@ -147,6 +133,33 @@ class ArOdometryFusion(
         reported = p
         progressTotalM += d
         return d
+    }
+
+    private fun beginTracking(nowMs: Long, x: Double, z: Double) {
+        tracking = true
+        trackingSinceMs = nowMs
+        lastPoseMs = nowMs
+        lastX = x
+        lastZ = z
+        pathAnchorX = x
+        pathAnchorZ = z
+        if (!originPending) reported = progressAt(x, z, lock = false)
+    }
+
+    private fun lose(nowMs: Long): Double {
+        if (!tracking) return 0.0
+        val wasStable = stable(nowMs)
+        tracking = false
+        trackingLosses++
+        pathAnchorX = Double.NaN
+        if (!wasStable || originPending || lastX.isNaN()) return 0.0
+        // Report the part-chunk walked since the last report, so dropouts do not lose distance.
+        val residual = progressAt(lastX, lastZ, lock = false) - reported
+        if (abs(residual) < 0.05 || abs(residual) >= chunkM) return 0.0
+        reported += residual
+        flushedM += residual
+        progressTotalM += residual
+        return residual
     }
 
     /**

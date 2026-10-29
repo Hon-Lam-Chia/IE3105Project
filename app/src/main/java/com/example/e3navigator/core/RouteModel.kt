@@ -41,6 +41,17 @@ data class Landmark(
      * where the measured distance is sideways, not along the route.
      */
     val rangeFromSize: Boolean = false,
+    /**
+     * How precisely this landmark's position is known (1-sigma metres); null = the global
+     * landmark uncertainty. Use a larger value for positions estimated from a log, not measured.
+     */
+    val sigmaM: Double? = null,
+    /**
+     * The same text appears elsewhere on the route or near it (EXIT signs at Cheers, at the
+     * corridor end, beside the toilet). Such a sign corrects the position within the current
+     * segment, but never moves the user to another segment while lost.
+     */
+    val repeatedElsewhere: Boolean = false,
 )
 
 data class Segment(

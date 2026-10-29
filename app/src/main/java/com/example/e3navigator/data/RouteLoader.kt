@@ -51,6 +51,8 @@ object RouteLoader {
                     aliases = if (aliasArr == null) emptyList() else (0 until aliasArr.length()).map { aliasArr.getString(it) },
                     sightingDistanceM = l.optDoubleOrNull("sightingDistanceM"),
                     rangeFromSize = l.optBoolean("rangeFromSize", false),
+                    sigmaM = l.optDoubleOrNull("sigmaM"),
+                    repeatedElsewhere = l.optBoolean("repeatedElsewhere", false),
                 )
             }
             Segment(

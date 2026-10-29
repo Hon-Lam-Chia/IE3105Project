@@ -38,6 +38,13 @@ data class NavConfig(
     val landmarkMinHits: Int = 2,
     /** ... within this time window. */
     val landmarkWindowMs: Long = 1500,
+    /**
+     * While tracking, a sign that would move the position by more than
+     * maxFixJumpSigmas x uncertainty + maxFixJumpExtraM is treated as a misread and ignored
+     * (29 Oct: one blurred read of E3-06-02 came out as E3-06-07, a plate 55 m away).
+     */
+    val maxFixJumpSigmas: Double = 4.0,
+    val maxFixJumpExtraM: Double = 3.0,
     /** After a fix from a landmark, ignore further fixes from the same landmark for this long. */
     val landmarkCooldownMs: Long = 2000,
 
@@ -52,8 +59,15 @@ data class NavConfig(
     val turnMatchToleranceDeg: Double = 45.0,
     /** Net rotation that counts as "user has turned off the corridor". */
     val offCourseDeg: Double = 60.0,
+    /**
+     * A rotation away from the corridor must last this many steps before "you may be facing off the
+     * corridor" is spoken. On a lanyard the phone twists for a moment all the time; those are ignored.
+     */
+    val offCourseConfirmSteps: Int = 3,
     /** Clear an "off the corridor" warning after this many steps without a turn back (phone twisted, not the user). */
     val offCourseTimeoutSteps: Int = 6,
+    /** Do not repeat a "wrong way" / "off the corridor" instruction more often than this. */
+    val warningCooldownMs: Long = 4000,
     /** If the user walks this many steps without making a required start turn, assume it was already made. */
     val startTurnGraceSteps: Int = 4,
 
@@ -70,8 +84,14 @@ data class NavConfig(
     val preciseCueMaxSigmaM: Double = 2.0,
     /** "Keep going straight, about N metres to …" every this many metres on long stretches. */
     val progressIntervalM: Double = 15.0,
-    /** At a dead-end wall, repeat "turn left" every N steps of shuffling. */
-    val wallReminderSteps: Int = 4,
+    /** At a dead-end wall, repeat "turn left" at most this often while he shuffles there. */
+    val wallReminderMs: Long = 5000,
+    /**
+     * After "In about 2 metres, turn right", if he stands still this long near the turn, say
+     * "If your cane finds an opening on your right, turn right now" (he has probably reached it
+     * and the distance estimate is short).
+     */
+    val stoppedTurnCueMs: Long = 3000,
     /** Uncertainty growth per metre when distance comes from ARCore camera tracking (steps use [driftFraction]). */
     val arDriftFraction: Double = 0.03,
     // ---- Arrival at a door whose sign must be read ----
@@ -86,6 +106,8 @@ data class NavConfig(
     /** Uncertainty after relocalising from room-number order (rough: the door spacing is not surveyed). */
     val orderFixSigmaM: Double = 2.5,
 
-    /** While localisation is lost, repeat the warning every N steps. */
-    val lostReminderSteps: Int = 8,
+    /** While localisation is lost, repeat the instruction this often (time, not steps: steps were too frequent). */
+    val lostReminderMs: Long = 15000,
+    /** Old step-based lost reminder; 0 = off. */
+    val lostReminderSteps: Int = 0,
 )

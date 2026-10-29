@@ -28,6 +28,7 @@ class ArrivalTest {
                 landmarks = listOf(
                     Landmark("L2", "EXIT", 30.0, announce = "End of the corridor in about {distance}.",
                         sightingDistanceM = 4.0, rangeFromSize = true),
+                    Landmark("L2b", "E3-06-07", 30.0, sightingDistanceM = 0.0),
                 ),
             ),
             Segment(
@@ -217,5 +218,28 @@ class ArrivalTest {
         val e0 = h.engine.segmentEpoch
         h.walkTo(18.0); h.see("E3-06-02"); h.engine.continueAfterArrival()
         assertEquals(e0 + 1, h.engine.segmentEpoch)
+    }
+
+    @Test
+    fun signsReadOnTheTwentyNinthMatch() {
+        // Exact OCR output from the 29 Oct log.
+        assertTrue(LandmarkMatcher.matches("Faculty of Engineering (E3-06-07) Active Learning Room", "E3-06-07"))
+        assertFalse(LandmarkMatcher.matches("Faculty of Engineering (E3-06-07) Active Learning Room", "E3-06-02"))
+        assertTrue(LandmarkMatcher.matches("M&E Services Duct", "M&E Services Duct"))
+        assertTrue(LandmarkMatcher.matches("Faculty of Englneerlng (E3-06-02) Tutorlal Room", "E3-06-02"))
+        assertFalse(LandmarkMatcher.matches("(E060) Tutorial Room", "E3-06-02"))
+    }
+
+    @Test
+    fun misreadPlateFarAwayIsIgnored() {
+        // 29 Oct: at the E3-06-02 door one blurred read gave "E3-06-07", a plate 55 m down the corridor.
+        val h = Harness(route)
+        h.start()
+        h.walkTo(18.0); h.see("E3-06-02"); h.engine.continueAfterArrival()
+        h.steps(2)
+        h.see("Faculty of Engineering (E3-06-07) Tutorial Room")
+        assertTrue(h.snap().positionM < 3.0)
+        assertFalse(h.said("Turn left now"))
+        assertTrue(h.outputs.filterIsInstance<NavOutput.Log>().any { it.event == "landmark_implausible" })
     }
 }

@@ -1,5 +1,5 @@
 {
-  "_note": "Built from the 19 Oct route video. Shape, turn directions, door sides and sign choices come from the video. LENGTHS ARE VIDEO-TIMING ESTIMATES (~1.2 m/s, roughly +/-25%): tape-measure S1, S2, S3 and replace. Fields starting with _ are ignored.",
+  "_note": "Built from the 19 Oct route video, corrected from the 29 Oct logged walks. Shape, turn directions, door sides and sign choices come from the video. Lengths S1, S2 roughly confirmed by the 29 Oct walks; S3/S4 (walkway) shortened to 13.5 m from the 29 Oct log. All lengths still need a tape measure. Fields starting with _ are ignored.",
   "routeId": "E3_ROUTE_01",
   "name": "Cheers to E3-06-02, toilet and back",
   "segments": [
@@ -54,7 +54,15 @@
           "positionM": 55.0,
           "sightingDistanceM": 4.0,
           "rangeFromSize": true,
-          "announce": "End of the corridor in about {distance}."
+          "announce": "End of the corridor in about {distance}.",
+          "repeatedElsewhere": true
+        },
+        {
+          "_note": "Active Learning Room plate at the corner where the corridor ends (read 3x on 29 Oct while facing it). Room numbers 01-07 run from Cheers to here.",
+          "id": "L2b",
+          "text": "E3-06-07",
+          "positionM": 55.0,
+          "sightingDistanceM": 0.0
         }
       ]
     },
@@ -63,21 +71,69 @@
       "_video": "1:11-1:37. Past the Active Learning Room (E3-06-07) at the corner, into the narrow open-air walkway (tiled floor). Male toilet door is on the LEFT; it has a pictogram only, no text, so arrival is by step count.",
       "from": "the end of the corridor",
       "to": "the male toilet",
-      "lengthM": 16.0,
+      "lengthM": 13.5,
       "endAction": "ARRIVE",
       "arrivalSide": "LEFT",
       "startInstruction": "Walk straight along the narrow walkway. The toilet is on your left near the end.",
-      "arrivalMessage": "You have arrived at the male toilet. The door is on your left."
+      "arrivalMessage": "You are at the male toilet. The door is on your left.",
+      "_length": "Same walkway as S4, so the same length (13.5 m best guess, tape-measure it). On 29 Oct the old 16 m announced the toilet ~2 m late.",
+      "landmarks": [
+        {
+          "_note": "'M&E Services Duct' label, read on the walkway just before the toilet (29 Oct). Position from the log, not measured.",
+          "id": "L4",
+          "text": "M&E Services Duct",
+          "aliases": [
+            "Services Duct",
+            "M&E Services"
+          ],
+          "positionM": 12.5,
+          "sightingDistanceM": 0.0,
+          "sigmaM": 2.0
+        },
+        {
+          "_note": "EXIT sign directly beside the toilet, facing you as you walk along the walkway (team's suggestion, confirmed in the 29 Oct logs: read from ~3 m before the toilet). Calibrate its size like the corridor-end EXIT for a measured distance.",
+          "id": "L4b",
+          "text": "EXIT",
+          "positionM": 13.5,
+          "sightingDistanceM": 3.0,
+          "rangeFromSize": true,
+          "repeatedElsewhere": true
+        },
+        {
+          "_note": "Label on the male toilet door, read when facing the door (29 Oct: 'E3-06 MALE' on all three walks). The full text is used so 'FEMALE' cannot match.",
+          "id": "L4c",
+          "text": "E3-06 MALE",
+          "aliases": [
+            "E3-06 MAL"
+          ],
+          "positionM": 13.5,
+          "confirmsArrival": true,
+          "sightingDistanceM": 0.0
+        }
+      ],
+      "_signs": "29 Oct walks: walking along the walkway the camera reads the EXIT sign beside the toilet from about 3 m before it; facing the door it reads 'E3-06 MALE' and '(SG) CLEAN' (all three walks)."
     },
     {
       "id": "S4",
       "_video": "1:39-1:54. Back along the walkway; turn RIGHT into the main corridor.",
       "from": "the male toilet",
       "to": "the main corridor",
-      "lengthM": 16.0,
+      "lengthM": 13.5,
       "endAction": "TURN_RIGHT",
       "startTurn": "AROUND",
-      "startInstruction": "Turn around, then walk straight back along the walkway."
+      "startInstruction": "Turn around, then walk straight back along the walkway.",
+      "_length": "29 Oct: one walk reached the corner at 13.6 m, another counted 20 m (uncalibrated 0.65 m steps on a swinging lanyard). 13.5 m is a best guess: TAPE-MEASURE the walkway (toilet door to the corner).",
+      "landmarks": [
+        {
+          "_note": "EXIT sign seen ahead when reaching the corner back into the main corridor (29 Oct, two walks). Position from the log.",
+          "id": "L5",
+          "text": "EXIT",
+          "positionM": 13.5,
+          "sightingDistanceM": 1.0,
+          "sigmaM": 1.5,
+          "repeatedElsewhere": true
+        }
+      ]
     },
     {
       "id": "S5",
@@ -89,7 +145,7 @@
       "arrivalSide": "RIGHT",
       "startInstruction": "Walk straight back along the long corridor towards E3-06-02.",
       "arrivalMessage": "You are back at tutorial room E3-06-02.",
-      "maxSigmaM": 7.0,
+      "maxSigmaM": 9.0,
       "_roomOrder": "Walking back towards Cheers the numbers fall: 07, 06 ... 03, then E3-06-02. The last 'before' plate (03) is the door just before E3-06-02.",
       "beforeTargetPlates": [
         "E3-06-07",
@@ -103,13 +159,28 @@
       ],
       "landmarks": [
         {
+          "id": "L6a",
+          "text": "E3-06-07",
+          "positionM": 1.0,
+          "sightingDistanceM": 0.0,
+          "sigmaM": 2.0
+        },
+        {
+          "id": "L6b",
+          "text": "E3-06-06",
+          "positionM": 8.0,
+          "sightingDistanceM": 0.0,
+          "sigmaM": 4.0
+        },
+        {
           "id": "L3",
           "text": "E3-06-02",
           "positionM": 47.0,
           "confirmsArrival": true,
           "sightingDistanceM": 0.0
         }
-      ]
+      ],
+      "_signs": "29 Oct: E3-06-07 (Active Learning Room, at the corner) and E3-06-06 were read when facing the doors on the right near the start of this corridor; E3-06-11 is opposite. Positions are rough (not measured): tape-measure them from the corner and update positionM and sigmaM."
     }
   ]
 }

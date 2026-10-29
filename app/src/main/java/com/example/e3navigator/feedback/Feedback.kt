@@ -60,7 +60,9 @@ class Speaker(context: Context, private val onLatency: (text: String, ms: Long) 
         pending.clear()
     }
 
-    fun speak(text: String, urgent: Boolean = false) {
+    fun speak(displayText: String, urgent: Boolean = false) {
+        // "E3-06-02" would be read as a date ("E 3 June 0 2"): spell room numbers out.
+        val text = com.example.e3navigator.core.SpeechText.forSpeech(displayText)
         val now = SystemClock.elapsedRealtime()
         if (text == lastText && now - lastAt < 1500) return // never repeat on every sensor event
         lastText = text

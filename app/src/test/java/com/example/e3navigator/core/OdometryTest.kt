@@ -21,6 +21,9 @@ class OdometryTest {
         var t = startMs
         var fwd = 0.0
         var total = 0.0
+        // Stand still for 2 s first, so ARCore has tracked long enough to be trusted.
+        val (x0, z0) = pose(t, 0.0)
+        repeat(60) { t += 33; total += f.onPose(t, x0, z0, true) }
         while (fwd < metres) {
             t += 33
             fwd += speed * 0.033
@@ -110,12 +113,51 @@ class OdometryTest {
     }
 
     @Test
-    fun poseJumpIsIgnored() {
+    fun poseJumpIsNotMovementAndMustRestabilise() {
         val f = ArOdometryFusion()
-        f.onPose(0, 0.0, 0.0, true)
-        assertEquals(0.0, f.onPose(33, 0.0, 5.0, true), 1e-9) // 5 m in one frame: re-localisation
+        var t = 0L
+        repeat(60) { t += 33; f.onPose(t, 0.0, 0.0, true) }
+        assertTrue(f.isHealthy(t))
+        t += 33
+        assertEquals(0.0, f.onPose(t, 0.0, 5.0, true), 1e-9) // 5 m in one frame: re-localisation
         assertEquals(1, f.rejectedJumps)
-        assertEquals(0.6, f.onPose(66, 0.0, 5.6, true), 1e-9) // continues from the new spot
+        assertFalse(f.isHealthy(t)) // steps take over until it has tracked steadily again
+        var total = 0.0
+        var z = 5.0
+        repeat(30) { t += 33; z += 0.04; total += f.onPose(t, 0.0, z, true) } // 1 s: not yet trusted
+        assertEquals(0.0, total, 1e-9)
+        repeat(40) { t += 33; z += 0.04; total += f.onPose(t, 0.0, z, true) }
+        assertTrue(f.isHealthy(t))
+        assertTrue(total > 0.4) // counts again, but not the untrusted part
+        assertTrue(total < 1.2)
+    }
+
+    @Test
+    fun smallerJumpsThanAStepAreAlsoRejected() {
+        // 0.5 m between two frames 33 ms apart is 15 m/s: not walking.
+        val f = ArOdometryFusion()
+        var t = 0L
+        repeat(60) { t += 33; f.onPose(t, 0.0, 0.0, true) }
+        t += 33
+        assertEquals(0.0, f.onPose(t, 0.0, 0.5, true), 1e-9)
+        assertEquals(1, f.rejectedJumps)
+    }
+
+    @Test
+    fun flickeringTrackingIsNeverTrustedAndNothingIsCountedTwice() {
+        // As logged on 29 Oct: tracking on/off every ~150 ms while walking.
+        val f = ArOdometryFusion()
+        var t = 0L
+        var z = 0.0
+        var total = 0.0
+        var healthyFrames = 0
+        repeat(600) { i ->
+            t += 33; z += 0.04
+            total += f.onPose(t, 0.0, z, (i / 5) % 2 == 0)
+            if (f.isHealthy(t)) healthyFrames++
+        }
+        assertEquals(0, healthyFrames)
+        assertEquals(0.0, total, 1e-9) // all of it was step counting's job
     }
 
     @Test
@@ -135,17 +177,21 @@ class OdometryTest {
         f.onPose(t1 + 33, 0.0, 5.0, false) // crowd blocks the camera
         assertFalse(f.isHealthy(t1 + 33))
         // tracking resumes 8 m further on: the gap was covered by step counting, not re-counted here
-        assertEquals(0.0, f.onPose(t1 + 6000, 0.0, 13.0, true), 1e-9)
-        assertTrue(f.isHealthy(t1 + 6000))
-        // and it carries on counting from there
-        assertEquals(0.6, f.onPose(t1 + 6033, 0.0, 13.6, true), 1e-3)
+        var t = t1 + 6000
+        var z = 13.0
+        var total = f.onPose(t, 0.0, z, true)
+        repeat(60) { t += 33; z += 0.04; total += f.onPose(t, 0.0, z, true) }
+        assertTrue(f.isHealthy(t))
+        // only the movement after it became trusted again is reported: < the 2.4 m walked since resuming
+        assertTrue(total < 1.0)
     }
 
     @Test
     fun staleTrackingIsNotTrusted() {
         val f = ArOdometryFusion()
-        f.onPose(0, 0.0, 0.0, true)
-        assertTrue(f.isHealthy(400))
-        assertFalse(f.isHealthy(800))
+        var t = 0L
+        repeat(60) { t += 33; f.onPose(t, 0.0, 0.0, true) }
+        assertTrue(f.isHealthy(t + 400))
+        assertFalse(f.isHealthy(t + 800))
     }
 }
