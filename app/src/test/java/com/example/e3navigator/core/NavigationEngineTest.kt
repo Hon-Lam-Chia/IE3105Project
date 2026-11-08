@@ -76,7 +76,7 @@ class NavigationEngineTest {
         h.walkTo(20.2)
         // 20 m from the start with no sign: uncertainty ±2.5 m, so the cues are deliberately vague
         assertTrue(h.said("right turn is coming up soon"))
-        assertTrue(h.said("You should be at the right turn. Stop"))
+        assertTrue(h.said("Stop. The right turn should be here"))
         h.turn(TurnDir.RIGHT, 88.0)
         assertEquals(0, h.snap().segmentIndex) // waits for confirming steps
         h.steps(3)

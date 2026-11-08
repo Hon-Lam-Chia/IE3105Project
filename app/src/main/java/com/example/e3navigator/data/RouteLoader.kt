@@ -53,6 +53,8 @@ object RouteLoader {
                     rangeFromSize = l.optBoolean("rangeFromSize", false),
                     sigmaM = l.optDoubleOrNull("sigmaM"),
                     repeatedElsewhere = l.optBoolean("repeatedElsewhere", false),
+                    readRangeM = l.optJSONArray("readRangeM")?.let { a -> (0 until a.length()).map { a.getDouble(it) } },
+                    side = l.optStringOrNull("side")?.let { TurnDir.valueOf(it) },
                 )
             }
             Segment(

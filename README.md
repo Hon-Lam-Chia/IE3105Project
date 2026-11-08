@@ -164,6 +164,43 @@ These were checked by replaying the 29 Oct logs (logged steps, heading and signs
 
 ---
 
+## 6d. Measured route (2 Nov 2026)
+
+The route file now uses the team's corridor layout instead of video estimates:
+
+| Segment | Was | Measured |
+|---|---|---|
+| S1 Cheers → E3-06-02 (first door) | 18.0 m | 13.95 m (second door 20.09 m) |
+| S2 E3-06-02 → walkway turn | 55 m | 50.17 m (turn = walkway centre, 64.12 m from Cheers; end wall 1.7 m further) |
+| S3 turn → male toilet | 13.5 m | 14.07 m (walkway EXIT 1.68 m beyond the toilet) |
+| S4 toilet → main corridor | 13.5 m | 14.07 m |
+| S5 main corridor → E3-06-02 (second door, met first) | 47 m | 44.03 m (first door 6.1 m further) |
+
+- Every door of E3-06-03 … 07 (two each) is a landmark at its measured position on the long corridor, both directions. Whenever he faces one, the position is corrected.
+- E3-06-02's two doors both confirm arrival. If he arrives at the second door, the long corridor starts 6.1 m further on. Walking past the first door without its sign being read no longer triggers "you walked past it" before the second door; he is prompted again there.
+- While lost before a destination that must be confirmed, the app never skips ahead to the next segment (room order handles "you passed it").
+- Fire-hose cabinets (21.0 m and 44.9 m from Cheers, left wall going out) are recorded in the route notes but not used: they have no readable text.
+- Tests now load the real `e3_route.json` (`RouteFile.kt`), so the tests always check the route that ships.
+
+**Do the 10 m step calibration before the next walk.** With measured distances, the step length is now the main source of error: the uncalibrated 0.65 m default made the app count about 17.5–18 m to E3-06-02 on every walk.
+
+---
+
+## 6e. Fixes after the 2 Nov afternoon walks
+
+| Problem on 2 Nov | Cause in the log | Change |
+|---|---|---|
+| "You may have passed the right turn" at the walkway corner (twice), then "Location uncertain" | turning around at the toilet was seen as only -75/-101 degrees; when the about-turn was assumed, that partial rotation was kept, cancelling the real +77 degree corner turn | the partial rotation is discarded when the about-turn is assumed; also, the expected turn made within 15 s of "you may have passed the turn" is accepted ("Good, you have turned") |
+| Stops too early or too late when an EXIT sign is read | each EXIT read was taken as "4 m before the sign", but EXIT signs are readable from ~15 m away to beneath them (pulled him back up to 5 m) | EXIT signs only limit the estimate ("he cannot be past the sign") unless their size is calibrated; then they give a measured distance |
+| "E3-06-02 on your left" about 2 steps after the door | the cue fired within 1 m of the door centre and "Stop" was the third sentence | "Stop. E3-06-02 should be here on your left…" now starts with "Stop" and comes 0.8 m earlier; turn cues likewise; "coming up" cues 0.8 m earlier too |
+| E3-06-10 read ~20 times at the corner but ignored | rooms 10-15 not in the route | rooms 10-15 added on the opposite wall (positions from the layout drawing, +/-1.3 m). Reading one recovers or corrects the position; reading E3-06-15 while looking for E3-06-02 gives "That is E3-06-15, on the other side of the corridor. Turn around to face E3-06-02." |
+| "That is E3-06-03. E3-06-02 is the next door ahead" 3 times in 5 s | spoken on every read | once per plate per segment |
+| (replay) "Location uncertain" while searching the toilet door | shuffling there grew the uncertainty | no "uncertain" while at the destination door looking for its sign |
+
+**The step length is still the uncalibrated 0.65 m.** Please do the 10 m calibration in the testing tools: it is now the largest remaining error.
+
+---
+
 ## 7. How it works (maps to report §8–9)
 
 ```

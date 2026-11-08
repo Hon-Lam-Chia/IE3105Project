@@ -52,6 +52,17 @@ data class Landmark(
      * segment, but never moves the user to another segment while lost.
      */
     val repeatedElsewhere: Boolean = false,
+    /**
+     * For a sign readable over a long stretch (a hanging EXIT sign: from ~15 m away to beneath
+     * it), the range of distances BEFORE the sign it can be read from, [min, max] metres (min may
+     * be negative if it is read a little past it). Unless its size calibration gives a measured
+     * distance, reading it only bounds the position ("he is within this stretch") instead of
+     * fixing it: on 2 Nov treating each read as "4 m before it" pulled the position back by up
+     * to 5 m.
+     */
+    val readRangeM: List<Double>? = null,
+    /** Which side of the walking direction the plate is on (LEFT/RIGHT), for "that door is on the other side". */
+    val side: TurnDir? = null,
 )
 
 data class Segment(
@@ -113,7 +124,8 @@ data class Route(
         segments.forEach { seg ->
             require(seg.lengthM > 0) { "Segment ${seg.id} must have positive length" }
             seg.landmarks.forEach { lm ->
-                require(lm.positionM >= 0 && lm.positionM <= seg.lengthM + 1.0) {
+                // A destination room may have a second door a few metres past the first (E3-06-02).
+                require(lm.positionM >= 0 && lm.positionM <= seg.lengthM + 10.0) {
                     "Landmark ${lm.id} position ${lm.positionM} is outside segment ${seg.id} (0..${seg.lengthM})"
                 }
             }

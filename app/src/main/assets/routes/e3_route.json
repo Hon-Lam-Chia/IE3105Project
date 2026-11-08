@@ -1,19 +1,19 @@
 {
-  "_note": "Built from the 19 Oct route video, corrected from the 29 Oct logged walks. Shape, turn directions, door sides and sign choices come from the video. Lengths S1, S2 roughly confirmed by the 29 Oct walks; S3/S4 (walkway) shortened to 13.5 m from the 29 Oct log. All lengths still need a tape measure. Fields starting with _ are ignored.",
+  "_note": "Measured 2 Nov 2026 from the team's E3-06 corridor layout (doors 130 cm, pillars 52 cm, walls 484 cm, last wall 670 cm, Cheers to end of the 2nd E3-06-01 door 12.78 m, walkway 345 cm wide, turn to toilet 14.07 m, walkway EXIT 1.675 m from the toilet). Door positions are door centres. Rooms 01-07 are on the LEFT walking away from Cheers (RIGHT walking back); 10-15 are on the other side and are not used. Fields starting with _ are ignored.",
+  "_hydrants": "Red fire-hose cabinets (protrude from the left wall going out): on the pillar between E3-06-02's second door and E3-06-03 (21.0 m from Cheers) and between E3-06-05 and E3-06-06 (44.9 m); a third on the far wall of the T at the corridor end. Not used for position (no readable text); a cane will meet them.",
   "routeId": "E3_ROUTE_01",
   "name": "Cheers to E3-06-02, toilet and back",
   "segments": [
     {
       "id": "S1",
-      "_video": "0:00-0:21. Start with your back to Cheers, facing down the main corridor. E3-06-02 has two doors on the LEFT, both plated 'Tutorial Room (E3-06-02)'. Plates sit in door recesses and can only be read when facing the door.",
       "from": "Cheers",
       "to": "E3-06-02",
-      "lengthM": 18.0,
+      "lengthM": 13.95,
       "endAction": "ARRIVE",
       "arrivalSide": "LEFT",
+      "_doors": "E3-06-02 has two doors on the left: 13.95 m and 20.09 m from Cheers. The first is the target; reading the second also counts, and the next segment then starts 6.1 m further on.",
       "startInstruction": "With your back to Cheers, walk straight ahead down the main corridor.",
       "arrivalMessage": "You are at the door of tutorial room E3-06-02.",
-      "_roomOrder": "Rooms are numbered E3-06-01 to 07 from Cheers to the far end. Order only: reading another room's plate (when he turns to a door) tells which side of E3-06-02 he is on. Positions are not needed.",
       "beforeTargetPlates": [
         "E3-06-01"
       ],
@@ -28,125 +28,297 @@
         {
           "id": "L1",
           "text": "E3-06-02",
-          "positionM": 18.0,
+          "positionM": 13.95,
           "confirmsArrival": true,
-          "sightingDistanceM": 0.0
+          "sightingDistanceM": 0.0,
+          "side": "LEFT"
+        },
+        {
+          "id": "L1b",
+          "text": "E3-06-02",
+          "positionM": 20.09,
+          "confirmsArrival": true,
+          "sightingDistanceM": 0.0,
+          "side": "LEFT"
+        },
+        {
+          "id": "Q1_15a",
+          "text": "E3-06-15",
+          "positionM": 19.3,
+          "sightingDistanceM": 0.0,
+          "sigmaM": 2.0,
+          "side": "RIGHT"
+        },
+        {
+          "id": "Q1_15b",
+          "text": "E3-06-15",
+          "positionM": 14.6,
+          "sightingDistanceM": 0.0,
+          "sigmaM": 2.0,
+          "side": "RIGHT"
         }
       ]
     },
     {
       "id": "S2",
-      "_video": "0:21-1:11. ~8 m to the second E3-06-02 door, then a long corridor with no forward-facing signs until the EXIT sign above the double doors at the end. Turn LEFT at the end (the lift lobby is to the right).",
       "from": "E3-06-02",
       "to": "the end of the corridor",
-      "lengthM": 55.0,
+      "lengthM": 50.17,
       "endAction": "TURN_LEFT",
       "startTurn": "RIGHT",
       "startInstruction": "Turn right to face along the corridor, then walk straight. This is a long corridor.",
       "maxSigmaM": 7.0,
       "endsAtWall": true,
-      "_endsAtWall": "closed double doors at the end: he cannot walk past, so position is held there and he is reminded to turn left",
+      "_length": "From E3-06-02's first door to the centre of the walkway opening on the left (64.12 m from Cheers). The end wall is 1.7 m further.",
       "landmarks": [
         {
-          "_note": "hanging EXIT sign above the double doors at the corridor end, facing you as you walk. With the sign-size calibration set (testing tools), its distance is measured from the text size; otherwise assumed read from 4 m.",
+          "_note": "hanging EXIT sign in the T at the corridor end. Readable from ~15 m away up to the end wall (1.7 m past it), so without size calibration it only bounds the position.",
           "id": "L2",
           "text": "EXIT",
-          "positionM": 55.0,
+          "positionM": 50.17,
           "sightingDistanceM": 4.0,
           "rangeFromSize": true,
-          "announce": "End of the corridor in about {distance}.",
-          "repeatedElsewhere": true
+          "repeatedElsewhere": true,
+          "readRangeM": [
+            -1.7,
+            15.0
+          ]
         },
         {
-          "_note": "Active Learning Room plate at the corner where the corridor ends (read 3x on 29 Oct while facing it). Room numbers 01-07 run from Cheers to here.",
-          "id": "L2b",
+          "id": "P2_03a",
+          "text": "E3-06-03",
+          "positionM": 7.96,
+          "sightingDistanceM": 0.0,
+          "side": "LEFT"
+        },
+        {
+          "id": "P2_03b",
+          "text": "E3-06-03",
+          "positionM": 14.1,
+          "sightingDistanceM": 0.0,
+          "side": "LEFT"
+        },
+        {
+          "id": "P2_04a",
+          "text": "E3-06-04",
+          "positionM": 15.92,
+          "sightingDistanceM": 0.0,
+          "side": "LEFT"
+        },
+        {
+          "id": "P2_04b",
+          "text": "E3-06-04",
+          "positionM": 22.06,
+          "sightingDistanceM": 0.0,
+          "side": "LEFT"
+        },
+        {
+          "id": "P2_05a",
+          "text": "E3-06-05",
+          "positionM": 23.88,
+          "sightingDistanceM": 0.0,
+          "side": "LEFT"
+        },
+        {
+          "id": "P2_05b",
+          "text": "E3-06-05",
+          "positionM": 30.02,
+          "sightingDistanceM": 0.0,
+          "side": "LEFT"
+        },
+        {
+          "id": "P2_06a",
+          "text": "E3-06-06",
+          "positionM": 31.84,
+          "sightingDistanceM": 0.0,
+          "side": "LEFT"
+        },
+        {
+          "id": "P2_06b",
+          "text": "E3-06-06",
+          "positionM": 37.98,
+          "sightingDistanceM": 0.0,
+          "side": "LEFT"
+        },
+        {
+          "id": "P2_07a",
           "text": "E3-06-07",
-          "positionM": 55.0,
-          "sightingDistanceM": 0.0
+          "positionM": 39.8,
+          "sightingDistanceM": 0.0,
+          "side": "LEFT"
+        },
+        {
+          "id": "P2_07b",
+          "text": "E3-06-07",
+          "positionM": 47.8,
+          "sightingDistanceM": 0.0,
+          "side": "LEFT"
+        },
+        {
+          "id": "Q2_10a",
+          "text": "E3-06-10",
+          "positionM": 46.7,
+          "sightingDistanceM": 0.0,
+          "sigmaM": 2.0,
+          "side": "RIGHT"
+        },
+        {
+          "id": "Q2_10b",
+          "text": "E3-06-10",
+          "positionM": 41.0,
+          "sightingDistanceM": 0.0,
+          "sigmaM": 2.0,
+          "side": "RIGHT"
+        },
+        {
+          "id": "Q2_11a",
+          "text": "E3-06-11",
+          "positionM": 38.2,
+          "sightingDistanceM": 0.0,
+          "sigmaM": 2.0,
+          "side": "RIGHT"
+        },
+        {
+          "id": "Q2_11b",
+          "text": "E3-06-11",
+          "positionM": 32.2,
+          "sightingDistanceM": 0.0,
+          "sigmaM": 2.0,
+          "side": "RIGHT"
+        },
+        {
+          "id": "Q2_12",
+          "text": "E3-06-12",
+          "positionM": 29.8,
+          "sightingDistanceM": 0.0,
+          "sigmaM": 2.0,
+          "side": "RIGHT"
+        },
+        {
+          "id": "Q2_13",
+          "text": "E3-06-13",
+          "positionM": 16.1,
+          "sightingDistanceM": 0.0,
+          "sigmaM": 2.0,
+          "side": "RIGHT"
+        },
+        {
+          "id": "Q2_14a",
+          "text": "E3-06-14",
+          "positionM": 13.8,
+          "sightingDistanceM": 0.0,
+          "sigmaM": 2.0,
+          "side": "RIGHT"
+        },
+        {
+          "id": "Q2_14b",
+          "text": "E3-06-14",
+          "positionM": 8.2,
+          "sightingDistanceM": 0.0,
+          "sigmaM": 2.0,
+          "side": "RIGHT"
+        },
+        {
+          "id": "Q2_15a",
+          "text": "E3-06-15",
+          "positionM": 5.4,
+          "sightingDistanceM": 0.0,
+          "sigmaM": 2.0,
+          "side": "RIGHT"
+        },
+        {
+          "id": "Q2_15b",
+          "text": "E3-06-15",
+          "positionM": 0.7,
+          "sightingDistanceM": 0.0,
+          "sigmaM": 2.0,
+          "side": "RIGHT"
         }
       ]
     },
     {
       "id": "S3",
-      "_video": "1:11-1:37. Past the Active Learning Room (E3-06-07) at the corner, into the narrow open-air walkway (tiled floor). Male toilet door is on the LEFT; it has a pictogram only, no text, so arrival is by step count.",
       "from": "the end of the corridor",
       "to": "the male toilet",
-      "lengthM": 13.5,
+      "lengthM": 14.07,
       "endAction": "ARRIVE",
       "arrivalSide": "LEFT",
       "startInstruction": "Walk straight along the narrow walkway. The toilet is on your left near the end.",
       "arrivalMessage": "You are at the male toilet. The door is on your left.",
-      "_length": "Same walkway as S4, so the same length (13.5 m best guess, tape-measure it). On 29 Oct the old 16 m announced the toilet ~2 m late.",
       "landmarks": [
         {
-          "_note": "'M&E Services Duct' label, read on the walkway just before the toilet (29 Oct). Position from the log, not measured.",
+          "_note": "'M&E Services Duct' steel doors on the left just before the toilet (photo 2 Nov). Position estimated.",
           "id": "L4",
           "text": "M&E Services Duct",
           "aliases": [
             "Services Duct",
             "M&E Services"
           ],
-          "positionM": 12.5,
+          "positionM": 13.0,
           "sightingDistanceM": 0.0,
-          "sigmaM": 2.0
+          "sigmaM": 1.5
         },
         {
-          "_note": "EXIT sign directly beside the toilet, facing you as you walk along the walkway (team's suggestion, confirmed in the 29 Oct logs: read from ~3 m before the toilet). Calibrate its size like the corridor-end EXIT for a measured distance.",
+          "_note": "EXIT sign at the far end of the walkway, 1.68 m past the toilet, readable along most of the walkway (photo 2 Nov). Bounds the position (he is at least 1 m before it) unless size-calibrated.",
           "id": "L4b",
           "text": "EXIT",
-          "positionM": 13.5,
-          "sightingDistanceM": 3.0,
+          "positionM": 15.6,
+          "sightingDistanceM": 4.5,
           "rangeFromSize": true,
-          "repeatedElsewhere": true
+          "repeatedElsewhere": true,
+          "readRangeM": [
+            1.0,
+            15.0
+          ]
         },
         {
-          "_note": "Label on the male toilet door, read when facing the door (29 Oct: 'E3-06 MALE' on all three walks). The full text is used so 'FEMALE' cannot match.",
+          "_note": "'E3-06 MALE' label, read when facing the toilet door",
           "id": "L4c",
           "text": "E3-06 MALE",
           "aliases": [
             "E3-06 MAL"
           ],
-          "positionM": 13.5,
+          "positionM": 14.07,
           "confirmsArrival": true,
           "sightingDistanceM": 0.0
         }
-      ],
-      "_signs": "29 Oct walks: walking along the walkway the camera reads the EXIT sign beside the toilet from about 3 m before it; facing the door it reads 'E3-06 MALE' and '(SG) CLEAN' (all three walks)."
+      ]
     },
     {
       "id": "S4",
-      "_video": "1:39-1:54. Back along the walkway; turn RIGHT into the main corridor.",
       "from": "the male toilet",
       "to": "the main corridor",
-      "lengthM": 13.5,
+      "lengthM": 14.07,
       "endAction": "TURN_RIGHT",
       "startTurn": "AROUND",
       "startInstruction": "Turn around, then walk straight back along the walkway.",
-      "_length": "29 Oct: one walk reached the corner at 13.6 m, another counted 20 m (uncalibrated 0.65 m steps on a swinging lanyard). 13.5 m is a best guess: TAPE-MEASURE the walkway (toilet door to the corner).",
       "landmarks": [
         {
-          "_note": "EXIT sign seen ahead when reaching the corner back into the main corridor (29 Oct, two walks). Position from the log.",
+          "_note": "EXIT sign in the T, seen ahead walking back along the walkway. Bounds the position only.",
           "id": "L5",
           "text": "EXIT",
-          "positionM": 13.5,
+          "positionM": 14.07,
           "sightingDistanceM": 1.0,
           "sigmaM": 1.5,
-          "repeatedElsewhere": true
+          "repeatedElsewhere": true,
+          "readRangeM": [
+            -1.0,
+            15.0
+          ]
         }
       ]
     },
     {
       "id": "S5",
-      "_video": "1:55-2:39. Long corridor back towards Cheers (the Cheers sign is visible far ahead). First E3-06-02 door met is on the RIGHT.",
       "from": "the main corridor",
       "to": "E3-06-02",
-      "lengthM": 47.0,
+      "lengthM": 44.03,
       "endAction": "ARRIVE",
       "arrivalSide": "RIGHT",
+      "_doors": "Walking back, E3-06-02's second door (44.03 m from the turn) comes first; its first door is 6.1 m further.",
       "startInstruction": "Walk straight back along the long corridor towards E3-06-02.",
       "arrivalMessage": "You are back at tutorial room E3-06-02.",
-      "maxSigmaM": 9.0,
-      "_roomOrder": "Walking back towards Cheers the numbers fall: 07, 06 ... 03, then E3-06-02. The last 'before' plate (03) is the door just before E3-06-02.",
+      "maxSigmaM": 7.0,
       "beforeTargetPlates": [
         "E3-06-07",
         "E3-06-06",
@@ -159,28 +331,173 @@
       ],
       "landmarks": [
         {
-          "id": "L6a",
+          "id": "P5_07b",
           "text": "E3-06-07",
-          "positionM": 1.0,
+          "positionM": 2.37,
           "sightingDistanceM": 0.0,
-          "sigmaM": 2.0
+          "side": "RIGHT"
         },
         {
-          "id": "L6b",
-          "text": "E3-06-06",
-          "positionM": 8.0,
+          "id": "P5_07a",
+          "text": "E3-06-07",
+          "positionM": 10.37,
           "sightingDistanceM": 0.0,
-          "sigmaM": 4.0
+          "side": "RIGHT"
+        },
+        {
+          "id": "P5_06b",
+          "text": "E3-06-06",
+          "positionM": 12.19,
+          "sightingDistanceM": 0.0,
+          "side": "RIGHT"
+        },
+        {
+          "id": "P5_06a",
+          "text": "E3-06-06",
+          "positionM": 18.33,
+          "sightingDistanceM": 0.0,
+          "side": "RIGHT"
+        },
+        {
+          "id": "P5_05b",
+          "text": "E3-06-05",
+          "positionM": 20.15,
+          "sightingDistanceM": 0.0,
+          "side": "RIGHT"
+        },
+        {
+          "id": "P5_05a",
+          "text": "E3-06-05",
+          "positionM": 26.29,
+          "sightingDistanceM": 0.0,
+          "side": "RIGHT"
+        },
+        {
+          "id": "P5_04b",
+          "text": "E3-06-04",
+          "positionM": 28.11,
+          "sightingDistanceM": 0.0,
+          "side": "RIGHT"
+        },
+        {
+          "id": "P5_04a",
+          "text": "E3-06-04",
+          "positionM": 34.25,
+          "sightingDistanceM": 0.0,
+          "side": "RIGHT"
+        },
+        {
+          "id": "P5_03b",
+          "text": "E3-06-03",
+          "positionM": 36.07,
+          "sightingDistanceM": 0.0,
+          "side": "RIGHT"
+        },
+        {
+          "id": "P5_03a",
+          "text": "E3-06-03",
+          "positionM": 42.21,
+          "sightingDistanceM": 0.0,
+          "side": "RIGHT"
+        },
+        {
+          "id": "Q5_10a",
+          "text": "E3-06-10",
+          "positionM": 3.5,
+          "sightingDistanceM": 0.0,
+          "sigmaM": 2.0,
+          "side": "LEFT"
+        },
+        {
+          "id": "Q5_10b",
+          "text": "E3-06-10",
+          "positionM": 9.2,
+          "sightingDistanceM": 0.0,
+          "sigmaM": 2.0,
+          "side": "LEFT"
+        },
+        {
+          "id": "Q5_11a",
+          "text": "E3-06-11",
+          "positionM": 12.0,
+          "sightingDistanceM": 0.0,
+          "sigmaM": 2.0,
+          "side": "LEFT"
+        },
+        {
+          "id": "Q5_11b",
+          "text": "E3-06-11",
+          "positionM": 18.0,
+          "sightingDistanceM": 0.0,
+          "sigmaM": 2.0,
+          "side": "LEFT"
+        },
+        {
+          "id": "Q5_12",
+          "text": "E3-06-12",
+          "positionM": 20.4,
+          "sightingDistanceM": 0.0,
+          "sigmaM": 2.0,
+          "side": "LEFT"
+        },
+        {
+          "id": "Q5_13",
+          "text": "E3-06-13",
+          "positionM": 34.1,
+          "sightingDistanceM": 0.0,
+          "sigmaM": 2.0,
+          "side": "LEFT"
+        },
+        {
+          "id": "Q5_14a",
+          "text": "E3-06-14",
+          "positionM": 36.4,
+          "sightingDistanceM": 0.0,
+          "sigmaM": 2.0,
+          "side": "LEFT"
+        },
+        {
+          "id": "Q5_14b",
+          "text": "E3-06-14",
+          "positionM": 42.0,
+          "sightingDistanceM": 0.0,
+          "sigmaM": 2.0,
+          "side": "LEFT"
+        },
+        {
+          "id": "Q5_15a",
+          "text": "E3-06-15",
+          "positionM": 44.8,
+          "sightingDistanceM": 0.0,
+          "sigmaM": 2.0,
+          "side": "LEFT"
+        },
+        {
+          "id": "Q5_15b",
+          "text": "E3-06-15",
+          "positionM": 49.5,
+          "sightingDistanceM": 0.0,
+          "sigmaM": 2.0,
+          "side": "LEFT"
         },
         {
           "id": "L3",
           "text": "E3-06-02",
-          "positionM": 47.0,
+          "positionM": 44.03,
           "confirmsArrival": true,
-          "sightingDistanceM": 0.0
+          "sightingDistanceM": 0.0,
+          "side": "RIGHT"
+        },
+        {
+          "id": "L3b",
+          "text": "E3-06-02",
+          "positionM": 50.17,
+          "confirmsArrival": true,
+          "sightingDistanceM": 0.0,
+          "side": "RIGHT"
         }
-      ],
-      "_signs": "29 Oct: E3-06-07 (Active Learning Room, at the corner) and E3-06-06 were read when facing the doors on the right near the start of this corridor; E3-06-11 is opposite. Positions are rough (not measured): tape-measure them from the corner and update positionM and sigmaM."
+      ]
     }
-  ]
+  ],
+  "_opposite": "Rooms E3-06-10 to 15 are on the opposite wall (RIGHT walking away from Cheers). Their positions are read off the 2 Nov layout drawing, which is not exactly to scale (+/-1.3 m), so they have sigmaM 2. E3-06-15 is opposite E3-06-02: reading it while looking for E3-06-02 gives 'that is on the other side, turn around'."
 }

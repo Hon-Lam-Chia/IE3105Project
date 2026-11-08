@@ -391,6 +391,7 @@ class MainActivity : AppCompatActivity(), MotionSensors.Listener, ArTracker.List
         val now = SystemClock.elapsedRealtime()
         val e = engine
         if (e != null && isNavigating()) {
+            e.onCameraPitch(now, sensors.cameraPitchDeg)
             e.onTick(now)
             val snap = e.snapshot()
             val ocrAvg = if (secOcrFrames > 0) secOcrMs / secOcrFrames else -1
@@ -799,7 +800,7 @@ class MainActivity : AppCompatActivity(), MotionSensors.Listener, ArTracker.List
         val g = GuidanceBuilder.build(r, snap, settings.toConfig().arrivalToleranceM)
         val parts = mutableListOf<String>()
         when (snap.state) {
-            NavState.LOST -> parts += "Location uncertain. Please stop. Face the nearest door on your left or right, or face along the corridor, so I can read a sign."
+            NavState.LOST -> parts += "Location uncertain. Please stop. Face the nearest door on your left or right, or face along the corridor, and hold the phone up in front of you so I can read a sign."
             NavState.AWAITING_CONTINUE -> parts += "You are at ${snap.segmentTo}. Press volume up to continue."
             NavState.TRACKING -> if (e.manualConfirmAvailable) {
                 parts += "I could not read the sign for ${snap.segmentTo}. If you are at the door, press volume up to confirm."

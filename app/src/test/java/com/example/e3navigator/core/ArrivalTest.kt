@@ -67,7 +67,7 @@ class ArrivalTest {
         val h = Harness(route)
         h.start()
         h.walkTo(18.0)
-        assertTrue(h.said("E3-06-02 should be here on your left. Stop and turn left to face the door"))
+        assertTrue(h.said("Stop. E3-06-02 should be here on your left. Turn left to face the door"))
         assertEquals(NavState.TRACKING, h.snap().state) // ±2.3 m: not by distance alone
         h.see("Tutorial Room (E3-06-02)")
         assertEquals(NavState.AWAITING_CONTINUE, h.snap().state)
@@ -80,9 +80,9 @@ class ArrivalTest {
         h.start()
         h.walkTo(18.0)
         h.pause(5000)
-        assertEquals(1, h.saidCount("Take one small step forward"))
+        assertEquals(1, h.saidCount("Hold the phone up in front of you, facing the door"))
         h.pause(5000)
-        assertEquals(2, h.saidCount("Take one small step forward"))
+        assertEquals(1, h.saidCount("Take one small step forward, then hold the phone up"))
         assertFalse(h.engine.manualConfirmAvailable)
         h.pause(5000)
         assertTrue(h.said("Use your cane to find the door"))
@@ -100,9 +100,9 @@ class ArrivalTest {
         h.pause(4000)
         h.steps(1) // the small step
         h.pause(4000)
-        assertFalse(h.said("Take one small step forward"))
+        assertFalse(h.said("I can't read the sign yet"))
         h.pause(1000)
-        assertTrue(h.said("Take one small step forward"))
+        assertTrue(h.said("I can't read the sign yet"))
     }
 
     @Test
@@ -241,5 +241,39 @@ class ArrivalTest {
         assertTrue(h.snap().positionM < 3.0)
         assertFalse(h.said("Turn left now"))
         assertTrue(h.outputs.filterIsInstance<NavOutput.Log>().any { it.event == "landmark_implausible" })
+    }
+
+    @Test
+    fun atTheDoorHeIsAskedToHoldThePhoneUpAndToldWhenToLowerIt() {
+        val h = Harness(route)
+        h.start()
+        h.walkTo(18.0)
+        assertTrue(h.said("hold the phone up towards it so I can read the sign"))
+        h.see("E3-06-02")
+        assertTrue(h.said("You can lower the phone"))
+    }
+
+    @Test
+    fun cameraPointingAtTheFloorWhileASignIsNeeded() {
+        val h = Harness(route)
+        h.start()
+        h.steps(5)
+        h.t += 1000; h.engine.onCameraPitch(h.t, -60.0) // walking normally: no sign needed, say nothing
+        h.t += 3000; h.engine.onCameraPitch(h.t, -60.0)
+        assertFalse(h.said("pointing at the floor"))
+        h.walkTo(18.0) // at the door, waiting for the sign
+        h.t += 1000; h.engine.onCameraPitch(h.t, -50.0)
+        assertFalse(h.said("pointing at the floor")) // a moment's dip is fine
+        h.t += 2000; h.engine.onCameraPitch(h.t, -50.0)
+        assertTrue(h.said("The camera is pointing at the floor. Lift the phone so it faces forward"))
+        h.t += 1000; h.engine.onCameraPitch(h.t, 5.0)
+        h.t += 1000; h.engine.onCameraPitch(h.t, -50.0)
+        h.t += 2000; h.engine.onCameraPitch(h.t, -50.0)
+        assertEquals(1, h.saidCount("pointing at the floor")) // not repeated within 15 s
+    }
+
+    @Test
+    fun lostMessageAsksForThePhoneToBeHeldUp() {
+        assertTrue(NavigationEngine.LOST_MESSAGE.contains("hold the phone up in front of you"))
     }
 }

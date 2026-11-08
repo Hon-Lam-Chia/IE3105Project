@@ -87,6 +87,8 @@ class NavigationEngine(
     private var lastWallCueMs = Long.MIN_VALUE / 2
     private var wallCues = 0
     private var lastLostCueMs = Long.MIN_VALUE / 2
+    private var lostReason = ""
+    private var lostAtMs = 0L
     private var awaitingStartTurn = false
     private var startTurnSteps = 0
     private var startTurnDist = 0.0
@@ -95,6 +97,8 @@ class NavigationEngine(
     private var lastProgressS = 0.0
     private var lostSteps = 0
     private var carrySigma = 0.0
+    /** Where the next segment starts, if he arrived at a later door of the destination room. */
+    private var carryOffset = 0.0
 
     // Per-segment announcement flags
     private var announcedSoon = false
@@ -118,6 +122,10 @@ class NavigationEngine(
     private var manualOffered = false
     private var manualArrival = false
     private val orderCooldown = HashMap<String, Long>()
+    /** Signs read from a distance with a fixed (guessed) sighting distance already used on this pass. */
+    private val distantSignsUsed = HashSet<String>()
+    /** Room-order plates already spoken about on this segment (2 Nov: said 3 times in 5 s). */
+    private val orderPlatesSpoken = HashSet<String>()
 
     /** Latest time seen on any input (steps, text, ticks), for timers. */
     private var lastNowMs = 0L
@@ -180,7 +188,8 @@ class NavigationEngine(
     fun continueAfterArrival() {
         if (state != NavState.AWAITING_CONTINUE) return
         state = NavState.TRACKING
-        beginSegment(segIndex + 1, 0.0, carrySigma, 0.0, speakInstruction = true)
+        // Arrived at the room's second door (past the first): the next segment starts that far on.
+        beginSegment(segIndex + 1, carryOffset, carrySigma, 0.0, speakInstruction = true)
     }
 
     /** Spoken status on demand (e.g. a "repeat" button). */
@@ -236,7 +245,10 @@ class NavigationEngine(
         if (signRetries < config.signRetries) {
             signRetries++
             log("sign_wait_retry", "n=$signRetries s=${fmt(s)} sigma=${fmt(sigma)}")
-            speak("I can't read the sign yet. Take one small step forward, then face the door again.")
+            phoneLiftAsked = true
+            speak(if (signRetries == 1)
+                "I can't read the sign yet. Hold the phone up in front of you, facing the door, and keep it still."
+            else "I still can't read the sign. Take one small step forward, then hold the phone up towards the door again.")
         } else {
             manualOffered = true
             log("manual_confirm_offered", "s=${fmt(s)} sigma=${fmt(sigma)}")
@@ -264,6 +276,35 @@ class NavigationEngine(
         haptic(HapticKind.TURN_NOW)
         speak("If your cane finds an opening on your $w, turn $w now.", urgent = true)
         log("cue_turn_now_stopped", "remaining=${fmt(remaining)} sigma=${fmt(sigma)}")
+    }
+
+    /** True while standing at a destination door waiting for its sign to be read. */
+    val waitingForSign: Boolean
+        get() = state == NavState.TRACKING && segment.endAction == EndAction.ARRIVE &&
+            segment.hasArrivalLandmark && announcedNow
+
+    private var lowPitchSinceMs = -1L
+    private var lastPitchCueMs = Long.MIN_VALUE / 2
+    /** He has been asked to hold the phone up; tell him when he can let go. */
+    private var phoneLiftAsked = false
+
+    /**
+     * Camera tilt (degrees, + = up), fed about once a second. While a sign is needed (at a door,
+     * or lost) and the camera points at the floor, tell him to lift the phone.
+     */
+    fun onCameraPitch(nowMs: Long, pitchDeg: Double) {
+        lastNowMs = maxOf(lastNowMs, nowMs)
+        val signNeeded = state == NavState.LOST || waitingForSign
+        if (!signNeeded || pitchDeg > config.lowPitchDeg) {
+            lowPitchSinceMs = -1L
+            return
+        }
+        if (lowPitchSinceMs < 0) lowPitchSinceMs = nowMs
+        if (nowMs - lowPitchSinceMs < config.lowPitchMs || nowMs - lastPitchCueMs < config.pitchCueCooldownMs) return
+        lastPitchCueMs = nowMs
+        phoneLiftAsked = true
+        log("cue_lift_phone", "pitch=${fmt(pitchDeg)} state=$state")
+        speak("The camera is pointing at the floor. Lift the phone so it faces forward.", urgent = true)
     }
 
     /** True when the user may confirm arrival himself (the sign could not be read). */
@@ -307,7 +348,11 @@ class NavigationEngine(
             if (startTurnSteps < config.startTurnGraceSteps) return
             // User walked off without a detected start turn: assume it was made before "continue".
             awaitingStartTurn = false
-            log("start_turn_assumed", "steps=$startTurnSteps")
+            log("start_turn_assumed", "steps=$startTurnSteps net_discarded=${fmt(netTurn)}")
+            // He is now facing along the segment. Forget the partial rotation seen while turning,
+            // or the real turn at the end of the segment no longer adds up (2 Nov: a -75 degree
+            // partial about-turn cancelled the +77 degree corner turn, twice).
+            netTurn = 0.0
             s += startTurnDist
             driftAccum += startTurnDrift
             checkProgress()
@@ -363,7 +408,9 @@ class NavigationEngine(
 
         // Route-specific checks first, so "you passed the turn" wins over the generic message.
         if (!offCourse) checkProgress()
-        if (state == NavState.TRACKING && sigma > (segment.maxSigmaM ?: config.maxSigmaM)) {
+        // Not while he is already at the destination door looking for its sign: shuffling there grows
+        // the uncertainty, and "Location uncertain" would interrupt the door search (2 Nov replay).
+        if (state == NavState.TRACKING && sigma > (segment.maxSigmaM ?: config.maxSigmaM) && !waitingForSign) {
             goLost("uncertainty", LOST_MESSAGE)
         }
     }
@@ -371,6 +418,21 @@ class NavigationEngine(
     fun onTurn(ev: TurnEvent) {
         lastNowMs = maxOf(lastNowMs, ev.timestampMs)
         log("turn_event", "dir=${ev.direction} angle=${fmt(ev.angleDeg)} s=${fmt(s)} sigma=${fmt(sigma)} state=$state")
+        // Told "you may have passed the turn", then he makes exactly that turn a few seconds later:
+        // he was just past the corner (steps over-counted). Accept it (2 Nov 15:04: the turn came 2 s after the warning).
+        val expectedTurn = segment.expectedEndTurn
+        if (state == NavState.LOST && lostReason == "overshoot_turn" && expectedTurn != null &&
+            ev.timestampMs - lostAtMs <= config.lateTurnAcceptMs && matchesTurn(ev.angleDeg, expectedTurn)
+        ) {
+            log("late_turn_accepted", "angle=${fmt(ev.angleDeg)} after_ms=${ev.timestampMs - lostAtMs}")
+            state = NavState.TRACKING
+            lostSteps = 0
+            haptic(HapticKind.CONFIRM)
+            beginSegment(segIndex + 1, 0.0, config.turnFixSigmaM * 2, 0.0, speakInstruction = false)
+            speak("Good, you have turned. Walk straight ahead.")
+            segment.startInstruction?.let { speak(it) }
+            return
+        }
         if (state != NavState.TRACKING) return
         netTurn += ev.angleDeg
         val seg = segment
@@ -505,6 +567,7 @@ class NavigationEngine(
     /** A plate BEFORE the destination: not there yet. */
     private fun onBeforePlate(seg: Segment, plate: String) {
         val adjacent = plate == seg.beforeTargetPlates.last()
+        val firstTime = orderPlatesSpoken.add(plate)
         log("plate_before_target", "plate=$plate adjacent=$adjacent s=${fmt(s)} sigma=${fmt(sigma)} state=$state backtrack=$backtrack")
         haptic(HapticKind.CONFIRM)
         val ahead = seg.arrivalSide?.let { " on your ${turnWord(it)}" } ?: ""
@@ -530,8 +593,8 @@ class NavigationEngine(
             rearmAtS = s + 1.5
             signRetries = 0
             signWaitStartMs = -1L
-            speak("That is $plate. ${seg.to} is the next door ahead. Keep walking slowly.")
-        } else if (adjacent) {
+            if (firstTime) speak("That is $plate. ${seg.to} is the next door ahead. Keep walking slowly.")
+        } else if (adjacent && firstTime) {
             speak("That is $plate. ${seg.to} is the next door ahead.")
         }
     }
@@ -578,6 +641,9 @@ class NavigationEngine(
         if (cands.isEmpty()) return null
         fun priority(segI: Int): Int? = when {
             segI == segIndex -> 0
+            // Lost before reaching a destination that must be confirmed (E3-06-02, the toilet):
+            // never skip ahead to the next segment. Room order handles "you passed it".
+            segI == segIndex + 1 && state == NavState.LOST && segment.endAction == EndAction.ARRIVE -> null
             segI == segIndex + 1 -> 1
             // Lost: the current or next segment only (handled above), never an earlier or a far
             // later one. The return leg passes the same rooms as the outward leg: reading E3-06-06
@@ -599,8 +665,25 @@ class NavigationEngine(
         if (last != null && nowMs - last < config.landmarkCooldownMs) return
         lastFixAt[lm.id] = nowMs
 
+        val calibrated = lm.rangeFromSize && heightFraction > 0 &&
+            (config.signSizeCalib[LandmarkMatcher.normalise(lm.text)] ?: 0.0) > 0
+        val range = lm.readRangeM
+        if (range != null && range.size == 2 && !calibrated) {
+            boundByLandmark(segI, lm, range[0], range[1])
+            return
+        }
         val d = sightingDistance(lm, heightFraction)
         val sObs = (lm.positionM - d).coerceAtLeast(0.0)
+        // A sign seen from far off (EXIT) keeps being read as he walks towards it. With a fixed,
+        // guessed sighting distance every read says "3 m before it" and dragged the position back
+        // (29 Oct: 53.7 m pulled towards 51 m at the corridor end). Use only the first read per pass,
+        // unless the distance is measured from the text size.
+        val fixedDistance = (lm.sightingDistanceM ?: 0.0) > 0.0 && d == lm.sightingDistanceM
+        if (fixedDistance && segI == segIndex && state == NavState.TRACKING && lm.id in distantSignsUsed) {
+            log("landmark_repeat_ignored", "id=${lm.id} s=${fmt(s)}")
+            return
+        }
+        if (fixedDistance) distantSignsUsed += lm.id
         lastLandmark = lm.text
         log("landmark_confirmed", "id=${lm.id} text=${lm.text} seg=${route.segments[segI].id} sObs=${fmt(sObs)} s=${fmt(s)} sigma=${fmt(sigma)} range=${fmt(d)} state=$state")
 
@@ -625,6 +708,10 @@ class NavigationEngine(
             announcedLandmarks += lm.id
             log("relocalised", "seg=${segment.id} s=${fmt(s)}")
             haptic(HapticKind.CONFIRM)
+            if (phoneLiftAsked && !lm.confirmsArrival) {
+                phoneLiftAsked = false
+                speak("Got it. You can lower the phone.")
+            }
             speak("Location confirmed. " + (renderAnnounce(lm)?.let { "$it " } ?: "") + guidanceSummary())
             checkProgress()
             return
@@ -637,6 +724,7 @@ class NavigationEngine(
                 return
             }
             if (!fuse(sObs, lmSigma)) return
+            oppositeSideHint(lm)
         } else if (segI == segIndex + 1) {
             val seg = segment
             val nearEnd = s >= seg.lengthM - config.turnWindowM - sigma
@@ -659,6 +747,35 @@ class NavigationEngine(
 
         if (lm.confirmsArrival) arrivalLandmarkSeen = true
         if (lm.announce != null && announcedLandmarks.add(lm.id)) renderAnnounce(lm)?.let { speak(it) }
+        checkProgress()
+    }
+
+    /**
+     * A sign readable over a stretch [minM, maxM] before it: he is somewhere in that stretch.
+     * Correct the position only if the estimate is outside it.
+     */
+    private fun boundByLandmark(segI: Int, lm: Landmark, minM: Double, maxM: Double) {
+        lastLandmark = lm.text
+        if (state != NavState.TRACKING || segI != segIndex || pending != null) {
+            log("landmark_bound_ignored", "id=${lm.id} seg=${route.segments[segI].id} state=$state")
+            return
+        }
+        val lo = lm.positionM - maxM
+        val hi = lm.positionM - minM
+        val target = when {
+            s > hi -> hi
+            s < lo -> lo
+            else -> null
+        }
+        if (target == null) {
+            log("landmark_bound_ok", "id=${lm.id} s=${fmt(s)} within ${fmt(lo)}..${fmt(hi)}")
+            return
+        }
+        log("landmark_bound_applied", "id=${lm.id} s=${fmt(s)} -> ${fmt(target)} (readable ${fmt(lo)}..${fmt(hi)})")
+        // A bound is a hard physical limit ("he cannot be past the sign"), but not a precise fix: move
+        // the estimate to the limit and leave the uncertainty as it is, so it cannot by itself make
+        // the estimate good enough to "arrive" without the door sign (2 Nov replay).
+        s = target
         checkProgress()
     }
 
@@ -698,26 +815,28 @@ class NavigationEngine(
         val remaining = seg.lengthM - s
         // Exact distances only when the estimate is good; otherwise vaguer wording, given earlier.
         val precise = sigma <= config.preciseCueMaxSigmaM
-        val announceAt = config.turnAnnounceM + if (precise) 0.0 else sigma
+        // The "coming up" cue leads the "Stop" cue (which itself comes stopLeadM early) by about 2 m.
+        val announceAt = config.turnAnnounceM + config.stopLeadM + if (precise) 0.0 else sigma
         progressCue(seg, remaining, precise)
 
         when (seg.endAction) {
             EndAction.TURN_LEFT, EndAction.TURN_RIGHT -> {
                 val w = turnWord(seg.expectedEndTurn!!)
-                if (!announcedSoon && remaining <= announceAt && remaining > config.turnNowM) {
+                val turnNowAt = config.turnNowM + config.stopLeadM
+                if (!announcedSoon && remaining <= announceAt && remaining > turnNowAt) {
                     announcedSoon = true
                     haptic(HapticKind.TURN_SOON)
                     approachCueWasVague = !precise
                     speak(if (precise) "In about ${metres(remaining)}, turn $w." else "The $w turn is coming up soon. Slow down.")
                     log("cue_turn_soon", "remaining=${fmt(remaining)}")
                 }
-                if (!announcedNow && remaining <= config.turnNowM) {
+                if (!announcedNow && remaining <= turnNowAt) {
                     announcedNow = true
                     announcedSoon = true
                     haptic(HapticKind.TURN_NOW)
                     speak(
                         if (precise) "Stop. Turn $w now."
-                        else "You should be at the $w turn. Stop, and turn $w when your cane finds the opening.",
+                        else "Stop. The $w turn should be here. Turn $w when your cane finds the opening.",
                         urgent = true,
                     )
                     log("cue_turn_now", "remaining=${fmt(remaining)}")
@@ -741,9 +860,12 @@ class NavigationEngine(
                     // Read the plate before the destination; now far enough on to look again.
                     announcedNow = false
                     rearmAtS = Double.NaN
+                    signRetries = 0
+                    manualOffered = false
                 }
                 val side = seg.arrivalSide?.let { " on your ${turnWord(it)}" } ?: ""
-                if (!announcedNear && remaining <= announceAt && remaining > config.arrivalToleranceM) {
+                val stopAt = config.arrivalToleranceM + config.stopLeadM
+                if (!announcedNear && remaining <= announceAt && remaining > stopAt) {
                     announcedNear = true
                     approachCueWasVague = !precise
                     speak(cap(if (precise) "${seg.to} is about ${metres(remaining)} ahead$side."
@@ -757,21 +879,53 @@ class NavigationEngine(
                     arrive()
                     return
                 }
-                if (!announcedNow && remaining <= config.arrivalToleranceM) {
+                if (!announcedNow && remaining <= stopAt) {
                     announcedNow = true
+                    // "Stop" first: the rest of the sentence takes a few seconds to say.
                     val prompt = seg.arrivalSide?.let {
-                        "${seg.to} should be here$side. Stop and turn ${turnWord(it)} to face the door so I can read the sign."
-                    } ?: "${seg.to} should be just ahead. Slow down while I look for the sign."
+                        "Stop. ${cap(seg.to)} should be here$side. Turn ${turnWord(it)} to face the door, " +
+                            "and hold the phone up towards it so I can read the sign."
+                    } ?: "${cap(seg.to)} should be just ahead. Slow down while I look for the sign."
+                    if (seg.arrivalSide != null && seg.hasArrivalLandmark) phoneLiftAsked = true
                     speak(cap(prompt))
+                    // A second door of the same room further on: if this one's sign is not read and he
+                    // walks on, prompt again there.
+                    nextDoorS(seg)?.let { rearmAtS = if (rearmAtS.isNaN()) it - config.arrivalToleranceM else minOf(rearmAtS, it - config.arrivalToleranceM) }
                     signWaitStartMs = lastNowMs
                     if (signWaitFirstMs < 0) signWaitFirstMs = lastNowMs
                     log("cue_looking_for_waypoint", "sigma=${fmt(sigma)}")
                 }
-                if (-remaining > config.overshootM + sigma + overshootExtraM) {
+                if (-remaining > config.overshootM + sigma + overshootExtraM + laterDoorsM(seg)) {
                     goLost("overshoot_waypoint", "You may have walked past ${seg.to}. Please stop.")
                 }
             }
         }
+    }
+
+    /** Extra length covered by later doors of the destination room (E3-06-02 has two, 6.1 m apart). */
+    private fun laterDoorsM(seg: Segment): Double =
+        (seg.landmarks.filter { it.confirmsArrival }.maxOfOrNull { it.positionM } ?: seg.lengthM)
+            .minus(seg.lengthM).coerceAtLeast(0.0)
+
+    /** Position of a later door of the destination room (past the target door), if any. */
+    private fun nextDoorS(seg: Segment): Double? =
+        seg.landmarks.filter {
+            it.confirmsArrival && it.positionM > seg.lengthM + 0.5 && it.positionM > s + config.arrivalToleranceM
+        }.minOfOrNull { it.positionM }
+
+    /**
+     * While waiting at the destination door, he faced the door on the other side of the corridor
+     * (e.g. E3-06-15 opposite E3-06-02): say so, once.
+     */
+    private fun oppositeSideHint(lm: Landmark) {
+        val seg = segment
+        val want = seg.arrivalSide ?: return
+        val side = lm.side ?: return
+        if (!waitingForSign || lm.confirmsArrival) return
+        val facingWant = if (backtrack) opposite(want) else want
+        if (side == facingWant || !orderPlatesSpoken.add("opposite:" + lm.text)) return
+        log("opposite_side_plate", "id=${lm.id}")
+        speak("That is ${lm.text}, on the other side of the corridor. Turn around to face ${seg.to}.", urgent = true)
     }
 
     /** Walking back to a destination he passed (direction reversed, so the door is on the other side). */
@@ -788,8 +942,9 @@ class NavigationEngine(
             if (signWaitFirstMs < 0) signWaitFirstMs = lastNowMs
             val side = seg.arrivalSide?.let { turnWord(opposite(it)) }
             speak(
-                if (side != null) "Stop. ${seg.to} should be here on your $side. Turn $side to face the door so I can read the sign."
-                else "Stop. ${seg.to} should be here. Face the door so I can read the sign.",
+                if (side != null) "Stop. ${seg.to} should be here on your $side. Turn $side to face the door, " +
+                    "and hold the phone up towards it so I can read the sign."
+                else "Stop. ${seg.to} should be here. Face the door and hold the phone up towards it so I can read the sign.",
                 urgent = true,
             )
             log("cue_looking_for_waypoint", "backtrack sigma=${fmt(sigma)}")
@@ -862,6 +1017,8 @@ class NavigationEngine(
     private fun arrive() {
         val seg = segment
         carrySigma = minOf(sigma, config.landmarkSigmaM)
+        val overrun = s - seg.lengthM
+        carryOffset = if (arrivalLandmarkSeen && overrun >= 1.5) overrun else 0.0
         haptic(HapticKind.ARRIVED)
         val source = when {
             arrivalLandmarkSeen -> "sign"
@@ -872,11 +1029,13 @@ class NavigationEngine(
         val waited = if (signWaitFirstMs >= 0) lastNowMs - signWaitFirstMs else -1L
         log("arrived", "waypoint=${seg.to} s=${fmt(s)} sigma=${fmt(sigma)} source=$source wait_ms=$waited " +
             "retries=$signRetries backtracked=$backtrackUsed")
+        val letGo = if (phoneLiftAsked) " You can lower the phone." else ""
+        phoneLiftAsked = false
         if (segIndex == route.segments.lastIndex) {
-            finish(seg.arrivalMessage ?: "You have arrived at ${seg.to}.")
+            finish((seg.arrivalMessage ?: "You have arrived at ${seg.to}.") + letGo)
         } else {
             state = NavState.AWAITING_CONTINUE
-            speak((seg.arrivalMessage ?: "You have arrived at ${seg.to}.") + " " + CONTINUE_PROMPT)
+            speak((seg.arrivalMessage ?: "You have arrived at ${seg.to}.") + letGo + " " + CONTINUE_PROMPT)
         }
     }
 
@@ -887,7 +1046,10 @@ class NavigationEngine(
     }
 
     private fun goLost(reason: String, message: String) {
+        lostReason = reason
+        lostAtMs = lastNowMs
         state = NavState.LOST
+        phoneLiftAsked = true
         pending = null
         lostSteps = 0
         offCoursePending = false
@@ -922,6 +1084,8 @@ class NavigationEngine(
         manualOffered = false
         manualArrival = false
         orderCooldown.clear()
+        distantSignsUsed.clear()
+        orderPlatesSpoken.clear()
         segmentEpoch++
         val seg = segment
         awaitingStartTurn = seg.startTurn != null
@@ -995,7 +1159,7 @@ class NavigationEngine(
     companion object {
         const val CONTINUE_PROMPT = "Press volume up when you are ready to continue."
         const val LOST_MESSAGE = "Location uncertain. Please stop. Face the nearest door on your left or right, " +
-            "or face along the corridor, so I can read a sign."
+            "or face along the corridor, and hold the phone up in front of you so I can read a sign."
 
         private fun fmt(x: Double) = String.format(java.util.Locale.US, "%.2f", x)
 

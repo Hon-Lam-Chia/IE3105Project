@@ -80,6 +80,12 @@ data class NavConfig(
     val arrivalToleranceM: Double = 1.0,
     /** Arrival by dead reckoning alone requires uncertainty at or below this. */
     val arrivalMaxSigmaM: Double = 1.0,
+    /**
+     * "Stop" cues (at a door, at a turn) are given this much earlier than the target, because
+     * speaking takes time and he keeps walking while it does (2 Nov: "E3-06-02 on your left"
+     * came about 2 steps after the door).
+     */
+    val stopLeadM: Double = 0.8,
     /** Exact distances ("in about 2 metres") only when uncertainty is at most this; otherwise "coming up soon". */
     val preciseCueMaxSigmaM: Double = 2.0,
     /** "Keep going straight, about N metres to …" every this many metres on long stretches. */
@@ -103,6 +109,16 @@ data class NavConfig(
     val beforePlateAllowanceM: Double = 6.0,
     /** When a plate after the destination is read, he is assumed at least this far past it. */
     val pastPlateOffsetM: Double = 2.0,
+    /**
+     * While waiting to read a door sign, or while lost: if the camera points this far below level
+     * (degrees, negative = down) for [lowPitchMs], tell him to lift the phone. On a lanyard the
+     * phone often hangs pointing at the floor (29 Oct logs: below -39 degrees 10 % of the time).
+     */
+    val lowPitchDeg: Double = -25.0,
+    val lowPitchMs: Long = 2000,
+    val pitchCueCooldownMs: Long = 15000,
+    /** A turn in the expected direction this soon after "you may have passed the turn" is accepted. */
+    val lateTurnAcceptMs: Long = 15000,
     /** Uncertainty after relocalising from room-number order (rough: the door spacing is not surveyed). */
     val orderFixSigmaM: Double = 2.5,
 
